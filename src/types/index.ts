@@ -131,6 +131,8 @@ export interface SalesOrder {
   uid?: string;
   createdAt: number;
   updatedAt?: number;
+  ownerName?: string;
+  ownerPhone?: string;
   // Editable-invoice extras (all optional for backward compatibility).
   extraCharges?: ExtraCharge[]; // custom rows below GST (surge, packaging, round-off…)
   extraChargesTotal?: number;
@@ -236,5 +238,15 @@ export interface DetailFieldsConfig {
   source: boolean;
   placeOfSupply: boolean;
   delivery: boolean;
+}
+
+export interface InvoiceMetadata {
+  ownerName?: string;
+  ownerPhone?: string;
+  contactNumber?: string;
+  salonName?: string;
+  salonAddress?: string;
+  placementDateTime?: string;
+  previousBalance?: number;
 }
 

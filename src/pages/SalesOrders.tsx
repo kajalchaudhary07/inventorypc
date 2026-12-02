@@ -66,6 +66,7 @@ import type {
   SalesOrder,
   SalesStatus,
   DetailFieldsConfig,
+  InvoiceMetadata,
 } from "@/types";
 import { mergeOrders } from "@/services/orderMerger";
 
@@ -643,6 +644,19 @@ setNote(order.invoiceNote ?? "");
   const ownerName =
     getField(salonObj, ["ownerName"]) ||
     getField(appCust, ["ownerName", "name", "customerName", "displayName"]) ||
+    (order as any).ownerName ||
+    "-";
+  const ownerPhone =
+    getField(salonObj, ["phone", "mobile", "phoneNumber", "customerPhone", "ownerPhone"]) ||
+    getField(appCust, ["phone", "mobile", "phoneNumber", "customerPhone", "ownerPhone"]) ||
+    getField(order, ["phone", "customerPhone", "customerMobile", "mobile"]) ||
+    (order as any).contactDetails?.phone ||
+    (order as any).contactDetails?.mobile ||
+    (order as any).customer?.phone ||
+    (order as any).shippingAddress?.phone ||
+    (order as any).deliveryAddress?.phone ||
+    (order as any).ownerPhone ||
+    salonPhone ||
     "-";
   const salonName =
     getField(salonObj, ["name"]) ||
@@ -689,13 +703,16 @@ setNote(order.invoiceNote ?? "");
   };
   const placementDateTime = formatExactDateTime(order.createdAt);
 
-  const metadata = {
+  const metadata: InvoiceMetadata = {
     ownerName,
+    ownerPhone,
     salonName,
     salonAddress,
     placementDateTime,
     previousBalance,
   };
+
+  const targetPhone = salonPhone || (ownerPhone !== "-" ? ownerPhone : undefined);
 
   // Calculate savings
   const savings = lines.reduce((sum, l) => {
@@ -741,7 +758,7 @@ setNote(order.invoiceNote ?? "");
                 shareInvoiceWhatsapp(
                   workingOrder,
                   settings,
-                  salonPhone,
+                  targetPhone,
                   detailFields,
                   metadata,
                 )
@@ -770,7 +787,7 @@ setNote(order.invoiceNote ?? "");
                 shareInvoiceWhatsapp(
                   workingOrder,
                   settings,
-                  salonPhone,
+                  targetPhone,
                   detailFields,
                   metadata,
                 )
@@ -812,6 +829,9 @@ setNote(order.invoiceNote ?? "");
           </div>
           <div className="text-xs text-slate-600 dark:text-slate-300">
             Owner: {metadata.ownerName}
+          </div>
+          <div className="text-xs text-slate-600 dark:text-slate-300">
+            Contact Number: {metadata.ownerPhone}
           </div>
           <div className="text-xs text-slate-600 dark:text-slate-300">
             Address: {metadata.salonAddress}

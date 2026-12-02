@@ -14,6 +14,11 @@ import { useAuthStore } from "@/store/authStore";
 import { useUIStore } from "@/store/uiStore";
 import { uid, inr } from "@/lib/utils";
 import { orderTotals } from "@/lib/calc";
+import {
+  saveProductOverride,
+  saveVariantStockOverride,
+  applyVariantStockOverrides,
+} from "@/services/productOverrides";
 import type {
   ActivityLog,
   CollectionName,
@@ -45,15 +50,20 @@ function normalizeVariantEntry(v: any, index: number): any {
   const name =
     v.name || v.shadeName || v.variantName || v.label ||
     (v.attribute && v.value ? `${v.attribute}: ${v.value}` : v.value);
+  const cost = Number(v.costPrice ?? v.cost ?? 0);
+  const price = Number(v.price ?? v.salePrice ?? v.sellingPrice ?? 0);
+  const originalPrice = Number(v.originalPrice ?? v.mrp ?? v.regularPrice ?? 0);
+  const rawStock = v.stock ?? v.quantity ?? v.qty ?? 0;
+  const stock = typeof rawStock === "number" ? rawStock : parseFloat(String(rawStock)) || 0;
   return {
     ...v,
     id: v.id || v.variantId || `variant_${index}`,
     name,
     sku: v.sku || v.variantSku || "",
-    costPrice: v.costPrice ?? v.cost ?? 0,
-    price: v.price ?? v.salePrice ?? v.sellingPrice ?? 0,
-    originalPrice: v.originalPrice ?? v.mrp ?? v.regularPrice ?? 0,
-    stock: v.stock ?? v.quantity ?? v.qty ?? 0,
+    costPrice: cost,
+    price: price,
+    originalPrice: originalPrice,
+    stock: stock,
   };
 }
 
@@ -126,10 +136,13 @@ export function initData(): () => void {
   let rawAdminProducts: any[] = [];
 
   const publishAdminProducts = () => {
-    const merged = rawAdminProducts.map((p) => ({
-      ...p,
-      variants: resolveProductVariants(p, variantsMap[p.id]),
-    }));
+    const merged = rawAdminProducts.map((p) => {
+      const resolved = {
+        ...p,
+        variants: resolveProductVariants(p, variantsMap[p.id]),
+      };
+      return applyVariantStockOverrides(resolved);
+    });
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     (useDataStore.getState() as any).setCollection("adminProducts", merged);
   };
@@ -559,42 +572,45 @@ export async function adjustStock(
   reason: string,
   variantId?: string
 ) {
+  const qtyNumber = Number(signedQty) || 0;
   if (variantId) {
     const variants = (product as any).variants || [];
     const variant = variants.find((v: any) => v.id === variantId);
     if (variant) {
-      const newStock = (variant.stock ?? 0) + signedQty;
+      const currentStock = Number(variant.stock ?? variant.quantity ?? variant.qty ?? 0);
+      const newStock = Math.max(0, currentStock + qtyNumber);
       await updateVariantField(product.id, variantId, "stock", newStock);
       await saveDoc<StockMovement>("stockMovements", {
         id: uid(),
         productId: `${product.id}__${variantId}`,
         productName: `${product.name} - ${variant.name || variant.shadeName || variant.value || variantId}`,
         type,
-        qty: signedQty,
+        qty: qtyNumber,
         reason,
         balanceAfter: newStock,
         createdAt: Date.now(),
       });
-      logActivity("Stock adjustment", "variant", `${product.sku} (${variant.sku || variantId}): ${signedQty > 0 ? "+" : ""}${signedQty} (${reason})`, product.sku);
+      logActivity("Stock adjustment", "variant", `${product.sku} (${variant.sku || variantId}): ${qtyNumber > 0 ? "+" : ""}${qtyNumber} (${reason})`, product.sku);
     }
   } else {
-    const newStock = (product.stock ?? 0) + signedQty;
+    const currentStock = Number(product.stock ?? (product as any).quantity ?? (product as any).qty ?? 0);
+    const newStock = Math.max(0, currentStock + qtyNumber);
     if ((product as any).isInventoryOnly || (product as any).source === "manual") {
       await saveInventoryProduct({ ...product, stock: newStock, updatedAt: Date.now() });
     } else {
-      await saveDoc<Product>("products", { ...product, stock: newStock, updatedAt: Date.now() });
+      await updateProductField(product.id, "stock", newStock);
     }
     await saveDoc<StockMovement>("stockMovements", {
       id: uid(),
       productId: product.id,
       productName: product.name,
       type,
-      qty: signedQty,
+      qty: qtyNumber,
       reason,
       balanceAfter: newStock,
       createdAt: Date.now(),
     });
-    logActivity("Stock adjustment", "product", `${product.sku}: ${signedQty > 0 ? "+" : ""}${signedQty} (${reason})`, product.sku);
+    logActivity("Stock adjustment", "product", `${product.sku}: ${qtyNumber > 0 ? "+" : ""}${qtyNumber} (${reason})`, product.sku);
   }
 }
 
@@ -1010,13 +1026,40 @@ export async function updateProductField(
   field: string,
   value: number | string,
 ) {
+  const numValue = typeof value === "number" ? value : parseFloat(String(value));
+  const isNum = !isNaN(numValue);
+  const payload: Record<string, any> =
+    field === "mrp"
+      ? { originalPrice: isNum ? numValue : value, mrp: isNum ? numValue : value }
+      : field === "costPrice"
+        ? { costPrice: isNum ? numValue : value, cost: isNum ? numValue : value }
+        : field === "price" || field === "sellingPrice"
+          ? { price: isNum ? numValue : value, sellingPrice: isNum ? numValue : value, salePrice: isNum ? numValue : value }
+          : field === "stock"
+            ? { stock: isNum ? numValue : 0, quantity: isNum ? numValue : 0, qty: isNum ? numValue : 0 }
+            : { [field]: value };
+
+  // Sync to localStorage overrides so getMergedProducts never reverts to stale overrides
+  if (["costPrice", "sellingPrice", "price", "stock", "reorderLevel"].includes(field)) {
+    const overrideKey = field === "price" ? "sellingPrice" : field;
+    saveProductOverride(productId, { [overrideKey]: isNum ? numValue : undefined });
+  }
+
   if (isFirebaseConfigured && db) {
-    await updateDoc(doc(db, "products", productId), { [field]: value });
+    try {
+      await updateDoc(doc(db, "products", productId), payload as any);
+    } catch {
+      try {
+        await setDoc(doc(db, "products", productId), payload as any, { merge: true });
+      } catch (err) {
+        console.warn("Failed to persist update on products doc:", err);
+      }
+    }
   }
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const state = useDataStore.getState() as any;
   const updated = (state.adminProducts || []).map((p: any) =>
-    p.id === productId ? { ...p, [field]: value } : p
+    p.id === productId ? { ...p, ...payload } : p
   );
   state.setCollection("adminProducts", updated);
 }
@@ -1028,13 +1071,34 @@ export async function updateInventoryProductField(
   field: string,
   value: number | string,
 ) {
+  const numValue = typeof value === "number" ? value : parseFloat(String(value));
+  const isNum = !isNaN(numValue);
+  const payload: Record<string, any> =
+    field === "mrp"
+      ? { originalPrice: isNum ? numValue : value, mrp: isNum ? numValue : value }
+      : field === "costPrice"
+        ? { costPrice: isNum ? numValue : value, cost: isNum ? numValue : value }
+        : field === "price" || field === "sellingPrice"
+          ? { price: isNum ? numValue : value, sellingPrice: isNum ? numValue : value, salePrice: isNum ? numValue : value }
+          : field === "stock"
+            ? { stock: isNum ? numValue : 0, quantity: isNum ? numValue : 0, qty: isNum ? numValue : 0 }
+            : { [field]: value };
+
   if (isFirebaseConfigured && db) {
-    await updateDoc(doc(db, "inventoryProducts", productId), { [field]: value });
+    try {
+      await updateDoc(doc(db, "inventoryProducts", productId), payload as any);
+    } catch {
+      try {
+        await setDoc(doc(db, "inventoryProducts", productId), payload as any, { merge: true });
+      } catch (err) {
+        console.warn("Failed to persist update on inventoryProducts doc:", err);
+      }
+    }
   }
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const state = useDataStore.getState() as any;
   const updated = (state.inventoryProducts || []).map((p: any) =>
-    p.id === productId ? { ...p, [field]: value } : p
+    p.id === productId ? { ...p, ...payload } : p
   );
   state.setCollection("inventoryProducts", updated);
 }
@@ -1044,26 +1108,52 @@ export async function updateVariantField(
   variantId: string,
   field: string,
   value: number | string,
+  variantName?: string,
 ) {
+  const numValue = typeof value === "number" ? value : parseFloat(String(value));
+  const isNum = !isNaN(numValue);
   const payload: Record<string, any> =
     field === "mrp"
-      ? { originalPrice: value, mrp: value }
+      ? { originalPrice: isNum ? numValue : value, mrp: isNum ? numValue : value }
       : field === "costPrice"
-        ? { costPrice: value, cost: value }
-        : { [field]: value };
+        ? { costPrice: isNum ? numValue : value, cost: isNum ? numValue : value }
+        : field === "price" || field === "sellingPrice"
+          ? { price: isNum ? numValue : value, sellingPrice: isNum ? numValue : value, salePrice: isNum ? numValue : value }
+          : field === "stock"
+            ? { stock: isNum ? numValue : 0, quantity: isNum ? numValue : 0, qty: isNum ? numValue : 0 }
+            : { [field]: value };
+
+  // ── Persist stock in localStorage so Flutter/ecommerce app Firestore ──────
+  // writes cannot overwrite the inventory admin's stock edits.
+  if (field === "stock") {
+    const finalStock = isNum ? numValue : 0;
+    saveVariantStockOverride(productId, variantId, finalStock, variantName);
+  }
 
   if (isFirebaseConfigured && db) {
     try {
-      await updateDoc(doc(db, "products", productId, "variants", variantId), payload as any);
+      await setDoc(doc(db, "products", productId, "variants", variantId), payload as any, { merge: true });
     } catch {
+      try {
+        await updateDoc(doc(db, "products", productId, "variants", variantId), payload as any);
+      } catch (err) {
+        console.warn("Failed to update variant subcollection:", err);
+      }
+    }
+
+    // Always also update inline variants array if it exists on the parent product doc
+    try {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const state = useDataStore.getState() as any;
       const product = (state.adminProducts || []).find((p: any) => p.id === productId);
-      if (!product) return;
-      const updatedVariants = (product.variants || []).map((v: any) =>
-        v.id === variantId ? { ...v, ...payload } : v
-      );
-      await updateDoc(doc(db, "products", productId), { variants: updatedVariants });
+      if (product && Array.isArray(product.variants)) {
+        const updatedVariants = product.variants.map((v: any) =>
+          v.id === variantId ? { ...v, ...payload } : v
+        );
+        await updateDoc(doc(db, "products", productId), { variants: updatedVariants });
+      }
+    } catch {
+      // ignore
     }
   }
 

@@ -60,6 +60,15 @@ export const mergeOrders = (
       getField(salonObj, ["ownerName"]) ||
       getField(appCust, ["ownerName", "name", "customerName", "displayName"]) ||
       "";
+    const ownerPhone =
+      getField(salonObj, ["phone", "mobile", "phoneNumber", "customerPhone", "ownerPhone"]) ||
+      getField(appCust, ["phone", "mobile", "phoneNumber", "customerPhone", "ownerPhone"]) ||
+      getField(o, ["phone", "customerPhone", "customerMobile", "mobile"]) ||
+      o.contactDetails?.phone ||
+      o.customer?.phone ||
+      o.shippingAddress?.phone ||
+      o.deliveryAddress?.phone ||
+      "";
     const resolvedSalonName =
       getField(salonObj, ["name"]) ||
       getField(appCust, ["salonName", "salon"]) ||
@@ -75,6 +84,7 @@ export const mergeOrders = (
 
     return {
       ownerName,
+      ownerPhone,
       resolvedSalonName,
       customerName,
     };
@@ -86,7 +96,7 @@ export const mergeOrders = (
     const lines = normalizeLines(rawItems);
     const subtotal = lines.reduce((sum: number, l: any) => sum + l.price * l.qty, 0);
     const profit = lines.reduce((sum: number, l: any) => sum + lineProfit(l), 0);
-    const { ownerName, resolvedSalonName, customerName } = resolveOrderNames(o);
+    const { ownerName, ownerPhone, resolvedSalonName, customerName } = resolveOrderNames(o);
     const rawSalonName =
       o.salonName ||
       o.contactDetails?.receiverName ||
@@ -133,6 +143,7 @@ export const mergeOrders = (
       expectedDelivery: o.expectedDelivery,
       deliveredAt: o.deliveredAt,
       ownerName,
+      ownerPhone,
       resolvedSalonName: finalSalonName,
       customerName: customerName || rawSalonName,
     });
@@ -151,7 +162,7 @@ export const mergeOrders = (
     const lines = rawItems.length > 0 ? normalizeLines(rawItems) : existing ? existing.lines : [];
     const subtotal = lines.reduce((sum: number, l: any) => sum + l.price * l.qty, 0);
     const profit = lines.reduce((sum: number, l: any) => sum + lineProfit(l), 0);
-    const { ownerName, resolvedSalonName, customerName } = resolveOrderNames(o);
+    const { ownerName, ownerPhone, resolvedSalonName, customerName } = resolveOrderNames(o);
 
     // Capitalize status & payment status
     let rawStatus = o.inventoryStatus || o.status || o.orderStatus || (existing ? existing.status : "Pending");
@@ -192,6 +203,8 @@ export const mergeOrders = (
       if (!merged.salonName) merged.salonName = resolvedSalonName || o.salonName || existing.salonName;
       if (!merged.salonId) merged.salonId = o.salonId || o.customerId || o.userId || o.uid || existing.salonId;
       if (!merged.channel) merged.channel = o.channel || o.source || existing.channel;
+      if (!merged.ownerName) merged.ownerName = ownerName || existing.ownerName;
+      if (!merged.ownerPhone) merged.ownerPhone = ownerPhone || existing.ownerPhone;
 
       map.set(o.id, merged);
     }
@@ -218,6 +231,8 @@ export const mergeOrders = (
       if (!merged.salonName) merged.salonName = resolvedSalonName || o.salonName || "-";
       if (!merged.salonId) merged.salonId = o.salonId || o.customerId || o.userId || o.uid || null;
       if (!merged.channel) merged.channel = o.channel || o.source || "manual";
+      if (!merged.ownerName) merged.ownerName = ownerName;
+      if (!merged.ownerPhone) merged.ownerPhone = ownerPhone;
 
       map.set(o.id, merged);
     }

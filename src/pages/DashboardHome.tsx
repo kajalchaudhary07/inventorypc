@@ -58,7 +58,7 @@ import {
   DELIVERY_REVENUE_PERIOD_LABELS,
   getDeliveryRevenueSummary,
   type DeliveryRevenuePeriod,
-} from "@/lib/deliveryRevenue ";
+} from "@/lib/deliveryRevenue";
 const palette = ["#0f172a", "#6366f1", "#10b981", "#f59e0b", "#f43f5e"];
 
 function ChartCard({

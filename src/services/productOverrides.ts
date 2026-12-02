@@ -2,6 +2,10 @@
  * Product Overrides Storage Service
  * Manages frontend-only persistent overrides for App Products using localStorage
  * Overrides are keyed by product ID and stored separately from backend data
+ *
+ * Variant stock overrides are stored in a separate key, keyed as
+ * `${productId}__${variantId}`, so Flutter app Firestore overwrites cannot
+ * reset stock values edited inside the inventory admin.
  */
 
 export interface ProductOverride {
@@ -17,6 +21,97 @@ export interface StoredOverrides {
 }
 
 const STORAGE_KEY = "purecuts_product_overrides";
+
+// ─── Variant Stock Overrides ──────────────────────────────────────────────────
+
+const VARIANT_STOCK_KEY = "purecuts_variant_stock_overrides";
+
+export interface StoredVariantStockOverrides {
+  /** key = `${productId}__${variantId}`, value = stock number */
+  [compositeKey: string]: number;
+}
+
+export function getVariantStockOverrides(): StoredVariantStockOverrides {
+  try {
+    const stored = localStorage.getItem(VARIANT_STOCK_KEY);
+    return stored ? JSON.parse(stored) : {};
+  } catch {
+    return {};
+  }
+}
+
+export function saveVariantStockOverride(
+  productId: string,
+  variantId: string,
+  stock: number,
+  variantName?: string
+): void {
+  try {
+    const overrides = getVariantStockOverrides();
+    overrides[`${productId}__${variantId}`] = stock;
+    if (variantName) {
+      overrides[`${productId}__${variantName}`] = stock;
+    }
+    localStorage.setItem(VARIANT_STOCK_KEY, JSON.stringify(overrides));
+  } catch (error) {
+    console.error("Failed to save variant stock override:", error);
+  }
+}
+
+export function deleteVariantStockOverride(
+  productId: string,
+  variantId: string
+): void {
+  try {
+    const overrides = getVariantStockOverrides();
+    delete overrides[`${productId}__${variantId}`];
+    localStorage.setItem(VARIANT_STOCK_KEY, JSON.stringify(overrides));
+  } catch (error) {
+    console.error("Failed to delete variant stock override:", error);
+  }
+}
+
+export function clearAllVariantStockOverrides(): void {
+  try {
+    localStorage.removeItem(VARIANT_STOCK_KEY);
+  } catch (error) {
+    console.error("Failed to clear variant stock overrides:", error);
+  }
+}
+
+/**
+ * Apply variant-level stock overrides to a product's variants array.
+ * Returns the product with updated variant.stock values where an override exists.
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function applyVariantStockOverrides<T extends Record<string, any>>(
+  product: T
+): T {
+  const variants: any[] = Array.isArray((product as any).variants)
+    ? (product as any).variants
+    : [];
+  if (variants.length === 0) return product;
+
+  const overrides = getVariantStockOverrides();
+  const productId = String(product.id || "");
+  let changed = false;
+
+  const updatedVariants = variants.map((v: any) => {
+    const key = `${productId}__${String(v.id || "")}`;
+    const keyByName = `${productId}__${String(v.name || v.shadeName || v.value || "")}`;
+    if (key in overrides) {
+      changed = true;
+      return { ...v, stock: overrides[key], quantity: overrides[key], qty: overrides[key] };
+    }
+    if (keyByName in overrides) {
+      changed = true;
+      return { ...v, stock: overrides[keyByName], quantity: overrides[keyByName], qty: overrides[keyByName] };
+    }
+    return v;
+  });
+
+  return changed ? { ...product, variants: updatedVariants } : product;
+}
 
 /**
  * Get all stored overrides
@@ -107,12 +202,13 @@ export function getMergedProduct<T extends Record<string, unknown>>(product: T):
 }
 
 /**
- * Get all merged products with their overrides applied
+ * Get all merged products with their overrides applied (top-level + variant stock)
  */
 export function getMergedProducts<T extends Record<string, unknown>>(products: T[]): T[] {
   const overrides = getStoredOverrides();
   return products.map((product) => {
     const productId = String(product.id || "");
-    return mergeProductWithOverrides(product, overrides[productId] || null);
+    const withTopLevel = mergeProductWithOverrides(product, overrides[productId] || null);
+    return applyVariantStockOverrides(withTopLevel);
   });
 }

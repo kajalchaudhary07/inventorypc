@@ -1,4 +1,4 @@
-import type { AppSettings, SalesOrder, DetailFieldsConfig } from "@/types";
+import type { AppSettings, SalesOrder, DetailFieldsConfig, InvoiceMetadata } from "@/types";
 import { lineGst, lineNet } from "./calc";
 import { getOrderPaymentInfo } from "./utils";
 
@@ -50,17 +50,19 @@ export function buildInvoiceHtml(
     placeOfSupply: false,
     delivery: false,
   },
-  metadata?: {
-    ownerName?: string;
-    salonName?: string;
-    salonAddress?: string;
-    placementDateTime?: string;
-    previousBalance?: number;
-  }
+  metadata?: InvoiceMetadata
 ): string {
   const inv = `${s.invoicePrefix}${order.orderNo}`;
   const date = new Date(order.createdAt).toLocaleDateString("en-GB");
   const paymentInfo = getOrderPaymentInfo(order);
+  const resolvedPhone =
+    metadata?.ownerPhone ||
+    metadata?.contactNumber ||
+    (order as any).ownerPhone ||
+    (order as any).phone ||
+    (order as any).customerPhone ||
+    (order as any).contactDetails?.phone ||
+    "-";
 
   const rows = order.lines
     .map(
@@ -156,7 +158,8 @@ export function buildInvoiceHtml(
 
   <div class="billto">
     <div><strong>Salon Name:</strong> ${esc(metadata?.salonName || order.salonName || "-")}</div>
-    <div><strong>Owner Name:</strong> ${esc(metadata?.ownerName || "-")}</div>
+    <div><strong>Owner Name:</strong> ${esc(metadata?.ownerName || (order as any).ownerName || "-")}</div>
+    <div><strong>Contact Number:</strong> ${esc(resolvedPhone)}</div>
     <div><strong>Address:</strong> ${esc(metadata?.salonAddress || "-")}</div>
     ${detailFields.placeOfSupply ? `<div style="margin-top:4px">Place of supply: ${esc(s.companyState.split(",")[0] || "Maharashtra")}</div>` : ""}
   </div>
@@ -252,12 +255,7 @@ export function printInvoice(
     placeOfSupply: false,
     delivery: false,
   },
-  metadata?: {
-    ownerName?: string;
-    salonName?: string;
-    salonAddress?: string;
-    placementDateTime?: string;
-  }
+  metadata?: InvoiceMetadata
 ) {
   const html = buildInvoiceHtml(order, s, detailFields, metadata);
   const w = window.open("", "_blank", "width=820,height=1000");
@@ -293,12 +291,7 @@ export function invoiceWhatsappText(
     placeOfSupply: false,
     delivery: false,
   },
-  metadata?: {
-    ownerName?: string;
-    salonName?: string;
-    salonAddress?: string;
-    placementDateTime?: string;
-  }
+  metadata?: InvoiceMetadata
 ): string {
   const inv = `${s.invoicePrefix}${order.orderNo}`;
   const paymentInfo = getOrderPaymentInfo(order);
@@ -307,7 +300,15 @@ export function invoiceWhatsappText(
     .join("\n");
 
   const resolvedSalonName = metadata?.salonName || order.salonName || "-";
-  const resolvedOwnerName = metadata?.ownerName || "-";
+  const resolvedOwnerName = metadata?.ownerName || (order as any).ownerName || "-";
+  const resolvedPhone =
+    metadata?.ownerPhone ||
+    metadata?.contactNumber ||
+    (order as any).ownerPhone ||
+    (order as any).phone ||
+    (order as any).customerPhone ||
+    (order as any).contactDetails?.phone ||
+    "-";
   const resolvedAddress = metadata?.salonAddress || "-";
   const resolvedDateTime = metadata?.placementDateTime || new Date(order.createdAt).toLocaleDateString("en-GB");
 
@@ -325,6 +326,7 @@ export function invoiceWhatsappText(
     `Invoice ${inv}`,
     `Customer (Salon): ${resolvedSalonName}`,
     `Owner: ${resolvedOwnerName}`,
+    `Contact Number: ${resolvedPhone}`,
     `Address: ${resolvedAddress}`,
     `Order Placed: ${resolvedDateTime}`,
     detailFields.placeOfSupply ? `Place of supply: ${s.companyState.split(",")[0] || "Maharashtra"}` : "",
@@ -360,16 +362,12 @@ export function shareInvoiceWhatsapp(
     placeOfSupply: false,
     delivery: false,
   },
-  metadata?: {
-    ownerName?: string;
-    salonName?: string;
-    salonAddress?: string;
-    placementDateTime?: string;
-  }
+  metadata?: InvoiceMetadata
 ) {
   const text = encodeURIComponent(invoiceWhatsappText(order, s, detailFields, metadata));
   // Normalize an Indian number to wa.me format (digits only, default +91).
-  let num = (phone || "").replace(/\D/g, "");
+  const targetPhone = phone || metadata?.ownerPhone || metadata?.contactNumber || (order as any).ownerPhone || (order as any).phone || "";
+  let num = (targetPhone || "").replace(/\D/g, "");
   if (num && num.length === 10) num = "91" + num;
   const base = num ? `https://wa.me/${num}` : `https://wa.me/`;
   window.open(`${base}?text=${text}`, "_blank");

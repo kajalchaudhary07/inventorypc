@@ -34,7 +34,6 @@ export default function ManualOrderEntry() {
   const navigate = useNavigate();
   const { salons: rawSalons } = useDataStore();
   const rawAdminProducts = useDataStore((s: any) => s.adminProducts || []) as AnyRecord[];
-  const rawInventoryProducts = useDataStore((s: any) => s.inventoryProducts || []) as AnyRecord[];
   const rawAdminCustomers = useDataStore((s: any) => s.adminCustomers || []);
   const defaultGst = useUIStore((s) => s.settings.defaultGst);
 
@@ -42,7 +41,6 @@ export default function ManualOrderEntry() {
 
   const salons = useMemo(() => rawSalons.filter((s: any) => isRecordActive(s, binIds)), [rawSalons, binIds]);
   const adminProducts = useMemo(() => rawAdminProducts.filter((p: any) => isRecordActive(p, binIds)), [rawAdminProducts, binIds]);
-  const inventoryProducts = useMemo(() => rawInventoryProducts.filter((p: any) => isRecordActive(p, binIds)), [rawInventoryProducts, binIds]);
   const adminCustomers = useMemo(() => rawAdminCustomers.filter((c: any) => isRecordActive(c, binIds)), [rawAdminCustomers, binIds]);
 
   // View state: "dashboard" or "entry"
@@ -334,11 +332,7 @@ export default function ManualOrderEntry() {
   };
 
   // ── Existing entry billing features ─────────────────────────────────────
-  const mergedAdminProducts = useMemo(() => getMergedProducts(adminProducts), [adminProducts]);
-
-  const allProducts = useMemo(() => {
-    return [...mergedAdminProducts, ...inventoryProducts];
-  }, [mergedAdminProducts, inventoryProducts]);
+  const allProducts = useMemo(() => getMergedProducts(adminProducts), [adminProducts]);
 
   const matches = useMemo(() => {
     const q = search.trim();

@@ -37,6 +37,7 @@ export function getProductTotalStock(product: AnyRecord): number {
 function InlineEditCell({
   productId,
   variantId,
+  variantName,
   field,
   value,
   prefix = "₹",
@@ -45,6 +46,7 @@ function InlineEditCell({
 }: {
   productId: string;
   variantId?: string;
+  variantName?: string;
   field: string;
   value: number | undefined | null;
   prefix?: string;
@@ -68,7 +70,7 @@ function InlineEditCell({
     if (!isNaN(num) && num !== value) {
       setSaving(true);
       try {
-        if (variantId) await updateVariantField(productId, variantId, field, num);
+        if (variantId) await updateVariantField(productId, variantId, field, num, variantName);
         else if (isAdmin) await updateProductField(productId, field, num);
         else await updateInventoryProductField(productId, field, num);
       } finally {
@@ -134,6 +136,9 @@ function EditAppProductModal({
     reorderLevel: "",
   });
 
+  const hasVariants = Boolean(product?.variants && Array.isArray(product.variants) && product.variants.length > 0);
+  const totalVariantStock = product ? getProductTotalStock(product) : 0;
+
   useEffect(() => {
     if (product && open) {
       const override = getProductOverride(product.id);
@@ -141,26 +146,38 @@ function EditAppProductModal({
       const merged = mergeProductWithOverrides(product, override);
       setForm({
         costPrice: merged.costPrice != null ? String(merged.costPrice) : "",
-        sellingPrice: merged.sellingPrice ?? merged.price != null ? String(merged.sellingPrice ?? merged.price) : "",
-        stock: merged.stock != null ? String(merged.stock) : "",
+        sellingPrice: (merged.sellingPrice ?? merged.price) != null ? String(merged.sellingPrice ?? merged.price) : "",
+        stock: hasVariants ? String(totalVariantStock) : (merged.stock != null ? String(merged.stock) : ""),
         reorderLevel: merged.reorderLevel != null ? String(merged.reorderLevel) : "",
       });
     }
-  }, [product, open]);
+  }, [product, open, hasVariants, totalVariantStock]);
 
   const handleSave = async () => {
     if (!product) return;
     setSaving(true);
     try {
+      const costNum = form.costPrice !== "" ? Number(form.costPrice) : undefined;
+      const spNum = form.sellingPrice !== "" ? Number(form.sellingPrice) : undefined;
+      const stockNum = !hasVariants && form.stock !== "" ? Number(form.stock) : undefined;
+      const reorderNum = form.reorderLevel !== "" ? Number(form.reorderLevel) : undefined;
+
       // Save overrides to localStorage
       const override: ProductOverride = {
-        costPrice: form.costPrice ? Number(form.costPrice) : undefined,
-        sellingPrice: form.sellingPrice ? Number(form.sellingPrice) : undefined,
-        stock: form.stock !== "" ? Number(form.stock) : undefined,
-        reorderLevel: form.reorderLevel !== "" ? Number(form.reorderLevel) : undefined,
+        costPrice: costNum,
+        sellingPrice: spNum,
+        stock: stockNum,
+        reorderLevel: reorderNum,
       };
       saveProductOverride(product.id, override);
-      toast.success("Product updated (frontend storage)");
+
+      // Also persist changes to Firestore backend
+      if (costNum !== undefined) await updateProductField(product.id, "costPrice", costNum);
+      if (spNum !== undefined) await updateProductField(product.id, "sellingPrice", spNum);
+      if (stockNum !== undefined) await updateProductField(product.id, "stock", stockNum);
+      if (reorderNum !== undefined) await updateProductField(product.id, "reorderLevel", reorderNum);
+
+      toast.success("Product updated");
       onClose();
     } catch (err) {
       console.error("Save failed:", err);
@@ -215,8 +232,14 @@ function EditAppProductModal({
             type="number"
             value={form.stock}
             onChange={(e) => setForm({ ...form, stock: e.target.value })}
-            placeholder="Current stock quantity"
+            placeholder={hasVariants ? String(totalVariantStock) : "Current stock quantity"}
+            disabled={hasVariants}
           />
+          {hasVariants && (
+            <p className="mt-1 text-[11px] text-blue-600">
+              Calculated from {product.variants.length} variants. Click stock values in the variants table below to edit each shade.
+            </p>
+          )}
         </div>
         <div>
           <div className="mb-1 text-xs font-medium text-slate-600">Reorder Level</div>
@@ -228,7 +251,7 @@ function EditAppProductModal({
           />
         </div>
         <div className="sm:col-span-2 rounded-lg bg-blue-50 border border-blue-200 px-4 py-2 text-xs text-blue-800">
-          ℹ️ Changes are saved <strong>locally in your browser</strong> and will persist after refresh. Backend data is not modified.
+          ℹ️ Changes are saved locally and synced to backend.
         </div>
       </div>
     </Modal>
@@ -417,29 +440,37 @@ function VariantRows({
           );
         }
 
+        const variantLabel =
+          v.name ||
+          v.shadeName ||
+          v.variantName ||
+          (v.attribute && v.value ? `${v.attribute}: ${v.value}` : null) ||
+          Object.entries(v.attributes || {}).map(([k, val]) => `${k}: ${val}`).join(", ") ||
+          v.id;
+
         return (
           <tr key={v.id} className="bg-slate-50 border-t border-dashed border-slate-200">
             <td className="pl-14 pr-6 py-2 text-xs text-slate-500">
-              ↳ {v.name || v.shadeName || v.variantName || (v.attribute && v.value ? `${v.attribute}: ${v.value}` : null) || Object.entries(v.attributes || {}).map(([k, val]) => `${k}: ${val}`).join(", ") || v.id}
+              ↳ {variantLabel}
             </td>
             <td className="px-6 py-2 text-xs text-slate-400">-</td>
             <td className="px-6 py-2 text-xs text-slate-400">
-              <InlineEditCell productId={productId} variantId={v.id} field="costPrice" value={v.costPrice ?? v.cost ?? null} isAdmin />
+              <InlineEditCell productId={productId} variantId={v.id} variantName={variantLabel} field="costPrice" value={v.costPrice ?? v.cost ?? null} isAdmin />
             </td>
             <td className="px-6 py-2 text-xs font-medium">
-              <InlineEditCell productId={productId} variantId={v.id} field="price" value={v.price ?? v.sellingPrice ?? null} isAdmin />
+              <InlineEditCell productId={productId} variantId={v.id} variantName={variantLabel} field="price" value={v.price ?? v.sellingPrice ?? null} isAdmin />
             </td>
             <td className="px-6 py-2 text-xs text-slate-400">
-              <InlineEditCell productId={productId} variantId={v.id} field="gstRate" value={v.gstRate ?? 0} prefix="" suffix="%" isAdmin />
+              <InlineEditCell productId={productId} variantId={v.id} variantName={variantLabel} field="gstRate" value={v.gstRate ?? 0} prefix="" suffix="%" isAdmin />
             </td>
             <td className="px-6 py-2 text-xs">
               {marginDisplay}
             </td>
             <td className="px-6 py-2 text-xs text-slate-500">
-              <InlineEditCell productId={productId} variantId={v.id} field="mrp" value={v.originalPrice ?? v.mrp ?? null} isAdmin />
+              <InlineEditCell productId={productId} variantId={v.id} variantName={variantLabel} field="mrp" value={v.originalPrice ?? v.mrp ?? null} isAdmin />
             </td>
             <td className="px-6 py-2 text-center text-xs">
-              <InlineEditCell productId={productId} variantId={v.id} field="stock" value={v.stock ?? null} prefix="" isAdmin />
+              <InlineEditCell productId={productId} variantId={v.id} variantName={variantLabel} field="stock" value={v.stock ?? null} prefix="" isAdmin />
             </td>
             <td className="px-4 py-2" />
           </tr>
