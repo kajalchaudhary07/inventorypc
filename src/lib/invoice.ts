@@ -55,6 +55,7 @@ export function buildInvoiceHtml(
     salonName?: string;
     salonAddress?: string;
     placementDateTime?: string;
+    previousBalance?: number;
   }
 ): string {
   const inv = `${s.invoicePrefix}${order.orderNo}`;
@@ -186,9 +187,37 @@ export function buildInvoiceHtml(
       ${order.discountTotal && order.discountTotal > 0 ? `<div class="row"><span>Discount</span><span>- ${money(order.discountTotal)}</span></div>` : ""}
       ${detailFields.totalGst ? `<div class="row"><span>Total GST</span><span>${money(order.gstTotal)}</span></div>` : ""}
       ${chargesRows}
-      <div class="row grand"><span>Total Bill</span><span>${money(order.total)}</span></div>
-      ${detailFields.amountPaid ? `<div class="row"><span>Amount Paid</span><span>${money(paymentInfo.amountPaid)}</span></div>` : ""}
-      ${detailFields.amountToBePaid ? `<div class="row"><span>Amount To Be Paid</span><span>${money(paymentInfo.balanceAmount)}</span></div>` : ""}
+     <div class="row grand">
+  <span>Current Order Bill</span>
+  <span>${money(order.total)}</span>
+</div>
+
+${(metadata?.previousBalance || 0) > 0 ? `
+  <div class="row">
+    <span>Previous Outstanding Balance</span>
+    <span>${money(metadata?.previousBalance || 0)}</span>
+  </div>
+
+  <div class="row grand">
+    <span>Total Amount Due</span>
+    <span>${money((metadata?.previousBalance || 0) + paymentInfo.balanceAmount)}</span>
+  </div>
+` : ""}
+
+${detailFields.amountPaid ? `
+  <div class="row">
+    <span>Amount Paid</span>
+    <span>${money(paymentInfo.amountPaid)}</span>
+  </div>
+` : ""}
+
+${detailFields.amountToBePaid ? `
+  <div class="row">
+    <span>Amount To Be Paid</span>
+    <span>${money((metadata?.previousBalance || 0) + paymentInfo.balanceAmount)}</span>
+  </div>
+` : ""}
+
       ${detailFields.paymentStatus ? `<div class="row"><span>Payment Status</span><span><strong>${esc(paymentInfo.statusText)}</strong></span></div>` : ""}
       <div class="words"><span class="cap">Total amount in words:</span><br>${esc(rupeesInWords(order.total))}</div>
     </div>

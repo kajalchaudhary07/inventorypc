@@ -1,20 +1,72 @@
 import { useMemo, useState, useEffect, useRef } from "react";
 import toast from "react-hot-toast";
-import { Plus, FileText, Printer, Pencil, Save, X, MessageCircle, Trash2, Search, PackagePlus, Bell, Copy, Truck, Eye, Calendar, Filter, Clock, Zap } from "lucide-react";
+import {
+  Plus,
+  FileText,
+  Printer,
+  Pencil,
+  Save,
+  X,
+  MessageCircle,
+  Trash2,
+  Search,
+  PackagePlus,
+  Bell,
+  Copy,
+  Truck,
+  Eye,
+  Calendar,
+  Filter,
+  Clock,
+  Zap,
+} from "lucide-react";
 import { useNavigate } from "react-router-dom";
-import { Button, Card, Input, Textarea, Select, PageHeader, Badge, Field } from "@/components/ui/primitives";
+import {
+  Button,
+  Card,
+  Input,
+  Textarea,
+  Select,
+  PageHeader,
+  Badge,
+  Field,
+} from "@/components/ui/primitives";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { Modal } from "@/components/ui/Modal";
 import { useDataStore } from "@/store/dataStore";
 import { useUIStore } from "@/store/uiStore";
-import { setOrderStatus, updateOrderPricing, saveDoc, logActivity, saveOrderPayment, saveOrderDeliveryDate } from "@/services/data";
+import {
+  setOrderStatus,
+  updateOrderPricing,
+  saveDoc,
+  logActivity,
+  saveOrderPayment,
+  saveOrderDeliveryDate,
+} from "@/services/data";
 import { deleteToBin } from "@/services/recycleBin";
-import { inr, fmtDateTime, fmtDate, uid, getOrderPaymentInfo } from "@/lib/utils";
+import {
+  inr,
+  fmtDateTime,
+  fmtDate,
+  uid,
+  getOrderPaymentInfo,
+} from "@/lib/utils";
 import { lineGst, lineNet, lineProfit, orderTotals } from "@/lib/calc";
 import { printInvoice, shareInvoiceWhatsapp } from "@/lib/invoice";
-import { paymentReminderDraft, orderUpdateDraft, shareTextWhatsapp } from "@/lib/messages";
+import {
+  paymentReminderDraft,
+  orderUpdateDraft,
+  shareTextWhatsapp,
+} from "@/lib/messages";
 import { getMergedProducts } from "@/services/productOverrides";
-import type { ExtraCharge, OrderLine, Product, SalesOrder, SalesStatus, DetailFieldsConfig } from "@/types";
+import type {
+  ExtraCharge,
+  OrderLine,
+  Product,
+  SalesOrder,
+  SalesStatus,
+  DetailFieldsConfig,
+} from "@/types";
 import { mergeOrders } from "@/services/orderMerger";
 
 const STATUSES: SalesStatus[] = [
@@ -30,30 +82,89 @@ const STATUSES: SalesStatus[] = [
   "Pending",
 ];
 
-function InvoiceModal({ order, onClose }: { order: SalesOrder | null; onClose: () => void }) {
+function InvoiceModal({
+  order,
+  onClose,
+  allOrders,
+}: {
+  order: SalesOrder | null;
+  onClose: () => void;
+  allOrders: SalesOrder[];
+}) {
   const settings = useUIStore((s) => s.settings);
   const adminProducts = useDataStore((s: any) => s.adminProducts || []);
   const inventoryProducts = useDataStore((s: any) => s.inventoryProducts || []);
   const adminCustomers = useDataStore((s: any) => s.adminCustomers || []);
   const salons = useDataStore((s) => s.salons || []);
 
-  const mergedAdminProducts = useMemo(() => getMergedProducts(adminProducts), [adminProducts]);
+  // Calculate outstanding balance from all previous orders of this customer
+  const previousBalance = useMemo(() => {
+    if (!order) return 0;
+
+    const customerId = String(
+      order.salonId || order.customerId || order.userId || order.uid || "",
+    );
+
+    if (!customerId) return 0;
+
+    return allOrders
+      .filter((previousOrder) => {
+        const previousCustomerId = String(
+          previousOrder.salonId ||
+            previousOrder.customerId ||
+            previousOrder.userId ||
+            previousOrder.uid ||
+            "",
+        );
+
+        return (
+          previousOrder.id !== order.id &&
+          previousCustomerId === customerId &&
+          Number(previousOrder.createdAt) < Number(order.createdAt) &&
+          !["Cancelled", "Returned"].includes(previousOrder.status) &&
+          (previousOrder as any).isDeleted !== true &&
+          (previousOrder as any).isPermanentlyDeleted !== true
+        );
+      })
+      .reduce((total, previousOrder) => {
+        const payment = getOrderPaymentInfo(previousOrder);
+        return total + payment.balanceAmount;
+      }, 0);
+  }, [order, allOrders]);
+
+  const mergedAdminProducts = useMemo(
+    () => getMergedProducts(adminProducts),
+    [adminProducts],
+  );
   const allProducts = useMemo(() => {
     return [...mergedAdminProducts, ...inventoryProducts];
   }, [mergedAdminProducts, inventoryProducts]);
 
-  const salonPhone = useDataStore((s) => (order ? s.salons.find((x) => x.id === order.salonId)?.phone : undefined));
+  const salonPhone = useDataStore((s) =>
+    order ? s.salons.find((x) => x.id === order.salonId)?.phone : undefined,
+  );
   const [editing, setEditing] = useState(false);
   const [lines, setLines] = useState<OrderLine[]>([]);
   const [charges, setCharges] = useState<ExtraCharge[]>([]);
   const [deliveryEnabled, setDeliveryEnabled] = useState(false);
-  const [deliveryAmount, setDeliveryAmount] = useState(0);
+
+const [deliveryAmount, setDeliveryAmount] = useState(0);
+
+const [normalDeliveryAmount, setNormalDeliveryAmount] = useState(0);
+
+const [emergencyDeliveryAmount, setEmergencyDeliveryAmount] = useState(0);
+
+const [deliveryType, setDeliveryType] = useState<"normal" | "emergency">(
+  "normal",
+);
   const [note, setNote] = useState("");
   const [askSave, setAskSave] = useState(false);
   const [search, setSearch] = useState("");
   const [quickAdd, setQuickAdd] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [variantPickerProduct, setVariantPickerProduct] = useState<any | null>(null);
+  const [variantPickerProduct, setVariantPickerProduct] = useState<any | null>(
+    null,
+  );
   const [detailFields, setDetailFields] = useState<DetailFieldsConfig>({
     amountPaid: false,
     amountToBePaid: false,
@@ -103,44 +214,80 @@ function InvoiceModal({ order, onClose }: { order: SalesOrder | null; onClose: (
       const originalBaseTotal = originalTotals.total;
       const deliveryDiff = Math.max(0, order.total - originalBaseTotal);
 
-      const loadedCharges = order.extraCharges ? order.extraCharges.map((c) => ({ ...c })) : [];
-      const deliveryChargeItem = loadedCharges.find((c) => c.label === "Delivery Charges");
+      const loadedCharges = order.extraCharges
+        ? order.extraCharges.map((c) => ({ ...c }))
+        : [];
+      const deliveryChargeItem = loadedCharges.find(
+        (c) => c.label === "Delivery Charges",
+      );
       const hasDeliveryInCharges = !!deliveryChargeItem;
       const isApp = order.channel === "app";
 
-      const hasDelivery = order.deliveryEnabled !== undefined
-        ? order.deliveryEnabled
-        : (deliveryDiff > 0 || isApp || hasDeliveryInCharges);
+      const hasDelivery =
+        order.deliveryEnabled !== undefined
+          ? order.deliveryEnabled
+          : deliveryDiff > 0 || isApp || hasDeliveryInCharges;
 
       const initialDeliveryAmount = deliveryChargeItem
         ? deliveryChargeItem.amount
-        : (deliveryDiff > 0 ? deliveryDiff : 0);
+        : deliveryDiff > 0
+          ? deliveryDiff
+          : 0;
 
       // Clean loadedCharges from "Delivery Charges" so it only contains non-delivery extra charges
-      const otherCharges = loadedCharges.filter((c) => c.label !== "Delivery Charges");
+      const otherCharges = loadedCharges.filter(
+        (c) => c.label !== "Delivery Charges",
+      );
 
-      setLines(order.lines.map((l) => {
-        let mrp = (l as any).mrp;
-        if (mrp === undefined || mrp === 0) {
-          const [pId, vId] = l.productId.split("__");
-          const prod = allProducts.find((p) => p.id === pId);
-          if (prod) {
-            if (vId && prod.variants) {
-              const variant = prod.variants.find((v: any) => v.id === vId);
-              mrp = variant ? (variant.originalPrice ?? variant.mrp) : (prod.originalPrice ?? prod.mrp);
-            } else {
-              mrp = prod.originalPrice ?? prod.mrp;
+      setLines(
+        order.lines.map((l) => {
+          let mrp = (l as any).mrp;
+          if (mrp === undefined || mrp === 0) {
+            const [pId, vId] = l.productId.split("__");
+            const prod = allProducts.find((p) => p.id === pId);
+            if (prod) {
+              if (vId && prod.variants) {
+                const variant = prod.variants.find((v: any) => v.id === vId);
+                mrp = variant
+                  ? (variant.originalPrice ?? variant.mrp)
+                  : (prod.originalPrice ?? prod.mrp);
+              } else {
+                mrp = prod.originalPrice ?? prod.mrp;
+              }
             }
           }
-        }
-        return {
-          ...l,
-          mrp: Number(mrp ?? l.price)
-        };
-      }));
+          return {
+            ...l,
+            mrp: Number(mrp ?? l.price),
+          };
+        }),
+      );
       setCharges(otherCharges);
-      setDeliveryEnabled(hasDelivery);
-      setDeliveryAmount(initialDeliveryAmount);
+      const savedDeliveryType =
+  (order as any).deliveryType === "emergency" ||
+  (order as any).isEmergency === true
+    ? "emergency"
+    : "normal";
+
+const savedEmergencyAmount =
+  Number((order as any).emergencyFee) || 0;
+
+setDeliveryEnabled(hasDelivery);
+setDeliveryType(savedDeliveryType);
+
+setNormalDeliveryAmount(
+  savedDeliveryType === "normal"
+    ? initialDeliveryAmount
+    : 0
+);
+
+setEmergencyDeliveryAmount(
+  savedDeliveryType === "emergency"
+    ? initialDeliveryAmount
+    : savedEmergencyAmount
+);
+
+setDeliveryAmount(initialDeliveryAmount);
       setNote(order.invoiceNote ?? "");
       setEditing(false);
       setAskSave(false);
@@ -158,7 +305,11 @@ function InvoiceModal({ order, onClose }: { order: SalesOrder | null; onClose: (
         placeOfSupply: false,
         delivery: hasDelivery,
       };
-      setDetailFields(order.detailFields ? { ...defaultFields, ...order.detailFields } : defaultFields);
+      setDetailFields(
+        order.detailFields
+          ? { ...defaultFields, ...order.detailFields }
+          : defaultFields,
+      );
     }
   }, [order, allProducts]);
 
@@ -166,26 +317,46 @@ function InvoiceModal({ order, onClose }: { order: SalesOrder | null; onClose: (
 
   const activeCharges = [
     ...charges,
-    ...(deliveryEnabled ? [{ id: "delivery", label: "Delivery Charges", amount: deliveryAmount }] : [])
+    ...(deliveryEnabled
+      ? [{ id: "delivery", label: "Delivery Charges", amount: deliveryAmount }]
+      : []),
   ];
   const totals = orderTotals(lines, activeCharges);
-  
+
   const originalExtraCharges = order.extraCharges ?? [];
-  const dirty =
-    JSON.stringify(lines) !== JSON.stringify(order.lines) ||
-    JSON.stringify(activeCharges) !== JSON.stringify(originalExtraCharges) ||
-    deliveryEnabled !== (order.deliveryEnabled ?? (originalExtraCharges.some(c => c.label === "Delivery Charges") || order.channel === "app")) ||
-    JSON.stringify(detailFields) !== JSON.stringify(order.detailFields ?? {
-      amountPaid: false,
-      amountToBePaid: false,
-      paymentStatus: false,
-      totalGst: false,
-      gstColumn: false,
-      source: false,
-      placeOfSupply: false,
-      delivery: order.deliveryEnabled ?? (originalExtraCharges.some(c => c.label === "Delivery Charges") || order.channel === "app")
-    }) ||
-    note !== (order.invoiceNote ?? "");
+ const dirty =
+  JSON.stringify(lines) !== JSON.stringify(order.lines) ||
+  JSON.stringify(activeCharges) !== JSON.stringify(originalExtraCharges) ||
+  deliveryEnabled !==
+    (order.deliveryEnabled ??
+      (originalExtraCharges.some((c) => c.label === "Delivery Charges") ||
+        order.channel === "app")) ||
+
+  deliveryType !==
+    (
+      (order as any).deliveryType === "emergency" ||
+      (order as any).isEmergency === true
+        ? "emergency"
+        : "normal"
+    ) ||
+
+  JSON.stringify(detailFields) !==
+    JSON.stringify(
+      order.detailFields ?? {
+        amountPaid: false,
+        amountToBePaid: false,
+        paymentStatus: false,
+        totalGst: false,
+        gstColumn: false,
+        source: false,
+        placeOfSupply: false,
+        delivery:
+          order.deliveryEnabled ??
+          (originalExtraCharges.some((c) => c.label === "Delivery Charges") ||
+            order.channel === "app"),
+      },
+    ) ||
+  note !== (order.invoiceNote ?? "");
 
   // Edit by index (lines can repeat a productId or be newly added).
   const setLineAt = (i: number, patch: Partial<OrderLine>) =>
@@ -193,17 +364,27 @@ function InvoiceModal({ order, onClose }: { order: SalesOrder | null; onClose: (
       prev.map((l, j) => {
         if (j === i) {
           const next = { ...l, ...patch };
-          if (patch.qty !== undefined) next.qty = isNaN(Number(patch.qty)) ? 0 : Number(patch.qty);
-          if (patch.price !== undefined) next.price = isNaN(Number(patch.price)) ? 0 : Number(patch.price);
-          if (patch.cost !== undefined) next.cost = isNaN(Number(patch.cost)) ? 0 : Number(patch.cost);
-          if (patch.discount !== undefined) next.discount = isNaN(Number(patch.discount)) ? 0 : Number(patch.discount);
-          if (patch.gstRate !== undefined) next.gstRate = isNaN(Number(patch.gstRate)) ? 0 : Number(patch.gstRate);
+          if (patch.qty !== undefined)
+            next.qty = isNaN(Number(patch.qty)) ? 0 : Number(patch.qty);
+          if (patch.price !== undefined)
+            next.price = isNaN(Number(patch.price)) ? 0 : Number(patch.price);
+          if (patch.cost !== undefined)
+            next.cost = isNaN(Number(patch.cost)) ? 0 : Number(patch.cost);
+          if (patch.discount !== undefined)
+            next.discount = isNaN(Number(patch.discount))
+              ? 0
+              : Number(patch.discount);
+          if (patch.gstRate !== undefined)
+            next.gstRate = isNaN(Number(patch.gstRate))
+              ? 0
+              : Number(patch.gstRate);
           return next;
         }
         return l;
-      })
+      }),
     );
-  const removeLineAt = (i: number) => setLines((prev) => prev.filter((_, j) => j !== i));
+  const removeLineAt = (i: number) =>
+    setLines((prev) => prev.filter((_, j) => j !== i));
 
   const addProductLine = (p: any, v?: any) => {
     const lineId = v ? `${p.id}__${v.id}` : p.id;
@@ -212,7 +393,9 @@ function InvoiceModal({ order, onClose }: { order: SalesOrder | null; onClose: (
     const price = Number(v?.price ?? p.sellingPrice ?? p.price ?? 0);
     const cost = Number(v?.costPrice ?? v?.cost ?? p.costPrice ?? 0);
     const gstRate = Number(v?.gstRate ?? p.gstRate ?? 18);
-    const mrp = Number(v?.originalPrice ?? v?.mrp ?? p.originalPrice ?? p.mrp ?? price);
+    const mrp = Number(
+      v?.originalPrice ?? v?.mrp ?? p.originalPrice ?? p.mrp ?? price,
+    );
 
     setLines((prev) => [
       ...prev,
@@ -242,87 +425,110 @@ function InvoiceModal({ order, onClose }: { order: SalesOrder | null; onClose: (
 
   const matches = search
     ? allProducts
-      .filter((p) => {
-        if (p.status === "archived") return false;
+        .filter((p) => {
+          if (p.status === "archived") return false;
 
-        const q = search.trim().toLowerCase();
-        if (!q) return false;
+          const q = search.trim().toLowerCase();
+          if (!q) return false;
 
-        const name = (p.name || "").toLowerCase();
-        const sku = (p.sku || "").toLowerCase();
-        const category = (p.category || p.categoryName || "").toLowerCase();
-        const brand = (p.brand || "").toLowerCase();
+          const name = (p.name || "").toLowerCase();
+          const sku = (p.sku || "").toLowerCase();
+          const category = (p.category || p.categoryName || "").toLowerCase();
+          const brand = (p.brand || "").toLowerCase();
 
-        // Split the search query into tokens to match any/all keywords
-        const tokens = q.split(/\s+/).filter(Boolean);
-        if (tokens.length === 0) return false;
+          // Split the search query into tokens to match any/all keywords
+          const tokens = q.split(/\s+/).filter(Boolean);
+          if (tokens.length === 0) return false;
 
-        // Check if every token matches at least one of the fields (case-irrespective)
-        return tokens.every((token) => {
-          const inMain = name.includes(token) || 
-                         sku.includes(token) || 
-                         category.includes(token) || 
-                         brand.includes(token);
-          if (inMain) return true;
+          // Check if every token matches at least one of the fields (case-irrespective)
+          return tokens.every((token) => {
+            const inMain =
+              name.includes(token) ||
+              sku.includes(token) ||
+              category.includes(token) ||
+              brand.includes(token);
+            if (inMain) return true;
 
-          // If not matched in main, check if it matches in any variant
-          if (p.variants && Array.isArray(p.variants)) {
-            return p.variants.some((v: any) => {
-              const vName = (v.name || v.shadeName || v.value || "").toLowerCase();
-              const vSku = (v.sku || "").toLowerCase();
-              return vName.includes(token) || vSku.includes(token);
-            });
-          }
-          return false;
-        });
-      })
-      .slice(0, 15)
+            // If not matched in main, check if it matches in any variant
+            if (p.variants && Array.isArray(p.variants)) {
+              return p.variants.some((v: any) => {
+                const vName = (
+                  v.name ||
+                  v.shadeName ||
+                  v.value ||
+                  ""
+                ).toLowerCase();
+                const vSku = (v.sku || "").toLowerCase();
+                return vName.includes(token) || vSku.includes(token);
+              });
+            }
+            return false;
+          });
+        })
+        .slice(0, 15)
     : [];
 
-  const addCharge = () => setCharges((prev) => [...prev, { id: uid(), label: "", amount: 0 }]);
+  const addCharge = () =>
+    setCharges((prev) => [...prev, { id: uid(), label: "", amount: 0 }]);
   const setChargeAt = (i: number, patch: Partial<ExtraCharge>) =>
-    setCharges((prev) => prev.map((c, j) => (j === i ? { ...c, ...patch } : c)));
-  const removeChargeAt = (i: number) => setCharges((prev) => prev.filter((_, j) => j !== i));
+    setCharges((prev) =>
+      prev.map((c, j) => (j === i ? { ...c, ...patch } : c)),
+    );
+  const removeChargeAt = (i: number) =>
+    setCharges((prev) => prev.filter((_, j) => j !== i));
 
   const cancelEdit = () => {
-    setLines(order.lines.map((l) => {
-      let mrp = (l as any).mrp;
-      if (mrp === undefined || mrp === 0) {
-        const [pId, vId] = l.productId.split("__");
-        const prod = allProducts.find((p) => p.id === pId);
-        if (prod) {
-          if (vId && prod.variants) {
-            const variant = prod.variants.find((v: any) => v.id === vId);
-            mrp = variant ? (variant.originalPrice ?? variant.mrp) : (prod.originalPrice ?? prod.mrp);
-          } else {
-            mrp = prod.originalPrice ?? prod.mrp;
+    setLines(
+      order.lines.map((l) => {
+        let mrp = (l as any).mrp;
+        if (mrp === undefined || mrp === 0) {
+          const [pId, vId] = l.productId.split("__");
+          const prod = allProducts.find((p) => p.id === pId);
+          if (prod) {
+            if (vId && prod.variants) {
+              const variant = prod.variants.find((v: any) => v.id === vId);
+              mrp = variant
+                ? (variant.originalPrice ?? variant.mrp)
+                : (prod.originalPrice ?? prod.mrp);
+            } else {
+              mrp = prod.originalPrice ?? prod.mrp;
+            }
           }
         }
-      }
-      return {
-        ...l,
-        mrp: Number(mrp ?? l.price)
-      };
-    }));
+        return {
+          ...l,
+          mrp: Number(mrp ?? l.price),
+        };
+      }),
+    );
 
     const originalTotals = orderTotals(order.lines, []);
     const originalBaseTotal = originalTotals.total;
     const deliveryDiff = Math.max(0, order.total - originalBaseTotal);
 
-    const loadedCharges = order.extraCharges ? order.extraCharges.map((c) => ({ ...c })) : [];
-    const deliveryChargeItem = loadedCharges.find((c) => c.label === "Delivery Charges");
+    const loadedCharges = order.extraCharges
+      ? order.extraCharges.map((c) => ({ ...c }))
+      : [];
+    const deliveryChargeItem = loadedCharges.find(
+      (c) => c.label === "Delivery Charges",
+    );
     const hasDeliveryInCharges = !!deliveryChargeItem;
     const isApp = order.channel === "app";
 
-    const hasDelivery = order.deliveryEnabled !== undefined
-      ? order.deliveryEnabled
-      : (deliveryDiff > 0 || isApp || hasDeliveryInCharges);
+    const hasDelivery =
+      order.deliveryEnabled !== undefined
+        ? order.deliveryEnabled
+        : deliveryDiff > 0 || isApp || hasDeliveryInCharges;
 
     const initialDeliveryAmount = deliveryChargeItem
       ? deliveryChargeItem.amount
-      : (deliveryDiff > 0 ? deliveryDiff : 0);
+      : deliveryDiff > 0
+        ? deliveryDiff
+        : 0;
 
-    const otherCharges = loadedCharges.filter((c) => c.label !== "Delivery Charges");
+    const otherCharges = loadedCharges.filter(
+      (c) => c.label !== "Delivery Charges",
+    );
 
     const defaultFields = {
       amountPaid: false,
@@ -334,11 +540,47 @@ function InvoiceModal({ order, onClose }: { order: SalesOrder | null; onClose: (
       placeOfSupply: false,
       delivery: hasDelivery,
     };
-    setDetailFields(order.detailFields ? { ...defaultFields, ...order.detailFields } : defaultFields);
+    setDetailFields(
+      order.detailFields
+        ? { ...defaultFields, ...order.detailFields }
+        : defaultFields,
+    );
     setCharges(otherCharges);
-    setDeliveryEnabled(hasDelivery);
-    setDeliveryAmount(initialDeliveryAmount);
-    setNote(order.invoiceNote ?? "");
+const savedDeliveryType =
+  (order as any).deliveryType === "emergency" ||
+  (order as any).isEmergency === true
+    ? "emergency"
+    : "normal";
+
+const savedEmergencyAmount =
+  Number((order as any).emergencyFee) || 0;
+
+setDeliveryEnabled(hasDelivery);
+setDeliveryType(savedDeliveryType);
+
+setNormalDeliveryAmount(
+  savedDeliveryType === "normal"
+    ? initialDeliveryAmount
+    : 0
+);
+
+setEmergencyDeliveryAmount(
+  savedDeliveryType === "emergency"
+    ? initialDeliveryAmount
+    : savedEmergencyAmount
+);
+
+setDeliveryAmount(initialDeliveryAmount);
+
+// Load previously saved delivery type
+setDeliveryType(
+  (order as any).deliveryType === "emergency" ||
+  (order as any).isEmergency === true
+    ? "emergency"
+    : "normal"
+);
+
+setNote(order.invoiceNote ?? "");
     setEditing(false);
   };
 
@@ -347,12 +589,26 @@ function InvoiceModal({ order, onClose }: { order: SalesOrder | null; onClose: (
     setSaving(true);
     try {
       await updateOrderPricing(order, lines, updateMaster, {
-        extraCharges: activeCharges,
-        deliveryEnabled,
-        detailFields,
-        invoiceNote: note
-      });
-      toast.success(updateMaster ? "Invoice saved & product prices updated" : "Invoice saved");
+  extraCharges: activeCharges,
+  deliveryEnabled,
+  detailFields,
+  invoiceNote: note,
+
+  deliveryType:
+    deliveryType === "emergency" ? "emergency" : "standard",
+
+  isEmergency: deliveryType === "emergency",
+
+  emergencyFee:
+    deliveryEnabled && deliveryType === "emergency"
+      ? deliveryAmount
+      : 0,
+});
+      toast.success(
+        updateMaster
+          ? "Invoice saved & product prices updated"
+          : "Invoice saved",
+      );
       setAskSave(false);
       setEditing(false);
       onClose();
@@ -367,28 +623,53 @@ function InvoiceModal({ order, onClose }: { order: SalesOrder | null; onClose: (
   // Resolve metadata
   const getField = (obj: any, keys: string[]) => {
     for (const key of keys) {
-      if (obj && obj[key] !== undefined && obj[key] !== null && obj[key] !== "") {
+      if (
+        obj &&
+        obj[key] !== undefined &&
+        obj[key] !== null &&
+        obj[key] !== ""
+      ) {
         return obj[key];
       }
     }
     return "";
   };
 
-  const cid = order.salonId || order.customerId || order.userId || order.uid || "";
+  const cid =
+    order.salonId || order.customerId || order.userId || order.uid || "";
   const salonObj = salons.find((s: any) => s.id === cid);
   const appCust = adminCustomers.find((c: any) => c.id === cid);
 
-  const ownerName = getField(salonObj, ["ownerName"]) || getField(appCust, ["ownerName", "name", "customerName", "displayName"]) || "-";
-  const salonName = getField(salonObj, ["name"]) || getField(appCust, ["salonName", "salon"]) || order.salonName || "-";
+  const ownerName =
+    getField(salonObj, ["ownerName"]) ||
+    getField(appCust, ["ownerName", "name", "customerName", "displayName"]) ||
+    "-";
+  const salonName =
+    getField(salonObj, ["name"]) ||
+    getField(appCust, ["salonName", "salon"]) ||
+    order.salonName ||
+    "-";
 
-  let salonAddress = getField(salonObj, ["address"]) || getField(appCust, ["address"]) || "";
+  let salonAddress =
+    getField(salonObj, ["address"]) || getField(appCust, ["address"]) || "";
   if (!salonAddress) {
-    const d = (order as any).deliveryAddress || (order as any).address || (order as any).shippingAddress || (order as any).customer?.address;
+    const d =
+      (order as any).deliveryAddress ||
+      (order as any).address ||
+      (order as any).shippingAddress ||
+      (order as any).customer?.address;
     if (d) {
       if (typeof d === "string") {
         salonAddress = d;
       } else {
-        salonAddress = [d.line1, d.line2, d.landmark, d.city, d.state, d.postalCode || d.zip || d.pincode]
+        salonAddress = [
+          d.line1,
+          d.line2,
+          d.landmark,
+          d.city,
+          d.state,
+          d.postalCode || d.zip || d.pincode,
+        ]
           .map((x: any) => String(x || "").trim())
           .filter(Boolean)
           .join(", ");
@@ -399,11 +680,11 @@ function InvoiceModal({ order, onClose }: { order: SalesOrder | null; onClose: (
 
   const formatExactDateTime = (ts: number) => {
     const dt = new Date(ts);
-    const day = String(dt.getDate()).padStart(2, '0');
-    const month = String(dt.getMonth() + 1).padStart(2, '0');
+    const day = String(dt.getDate()).padStart(2, "0");
+    const month = String(dt.getMonth() + 1).padStart(2, "0");
     const year = dt.getFullYear();
-    const hours = String(dt.getHours()).padStart(2, '0');
-    const minutes = String(dt.getMinutes()).padStart(2, '0');
+    const hours = String(dt.getHours()).padStart(2, "0");
+    const minutes = String(dt.getMinutes()).padStart(2, "0");
     return `${day}/${month}/${year} ${hours}:${minutes}`;
   };
   const placementDateTime = formatExactDateTime(order.createdAt);
@@ -413,6 +694,7 @@ function InvoiceModal({ order, onClose }: { order: SalesOrder | null; onClose: (
     salonName,
     salonAddress,
     placementDateTime,
+    previousBalance,
   };
 
   // Calculate savings
@@ -423,14 +705,23 @@ function InvoiceModal({ order, onClose }: { order: SalesOrder | null; onClose: (
   }, 0);
 
   // Working order used for print / WhatsApp so unsaved edits are reflected.
-  const workingOrder: SalesOrder = { ...order, lines, extraCharges: activeCharges, invoiceNote: note, ...totals };
-  const { billAmount, amountPaid, balanceAmount, statusText, statusColor } = getOrderPaymentInfo(workingOrder);
+  const workingOrder: SalesOrder = {
+    ...order,
+    lines,
+    extraCharges: activeCharges,
+    invoiceNote: note,
+    ...totals,
+  };
+  const { billAmount, amountPaid, balanceAmount, statusText, statusColor } =
+    getOrderPaymentInfo(workingOrder);
 
-  const paymentStatusColorClass = {
-    emerald: "text-emerald-600 dark:text-emerald-400",
-    amber: "text-amber-600 dark:text-amber-400",
-    rose: "text-rose-600 dark:text-rose-400"
-  }[statusColor as "emerald" | "amber" | "rose"] || "text-slate-600 dark:text-slate-400";
+  const paymentStatusColorClass =
+    {
+      emerald: "text-emerald-600 dark:text-emerald-400",
+      amber: "text-amber-600 dark:text-amber-400",
+      rose: "text-rose-600 dark:text-rose-400",
+    }[statusColor as "emerald" | "amber" | "rose"] ||
+    "text-slate-600 dark:text-slate-400";
 
   return (
     <Modal
@@ -441,56 +732,108 @@ function InvoiceModal({ order, onClose }: { order: SalesOrder | null; onClose: (
       footer={
         editing ? (
           <>
-            <Button variant="secondary" onClick={cancelEdit}><X className="h-4 w-4" /> Cancel</Button>
-            <Button variant="secondary" onClick={() => shareInvoiceWhatsapp(workingOrder, settings, salonPhone, detailFields, metadata)}>
+            <Button variant="secondary" onClick={cancelEdit}>
+              <X className="h-4 w-4" /> Cancel
+            </Button>
+            <Button
+              variant="secondary"
+              onClick={() =>
+                shareInvoiceWhatsapp(
+                  workingOrder,
+                  settings,
+                  salonPhone,
+                  detailFields,
+                  metadata,
+                )
+              }
+            >
               <MessageCircle className="h-4 w-4" /> WhatsApp
             </Button>
-            <Button onClick={() => (dirty ? setAskSave(true) : setEditing(false))} disabled={!dirty}>
+            <Button
+              onClick={() => (dirty ? setAskSave(true) : setEditing(false))}
+              disabled={!dirty}
+            >
               <Save className="h-4 w-4" /> Save changes
             </Button>
           </>
         ) : (
           <>
-            <Button variant="secondary" onClick={() => setEditing(true)}><Pencil className="h-4 w-4" /> Edit invoice</Button>
-            <Button variant="secondary" onClick={onClose}>Close</Button>
-            <Button variant="secondary" onClick={() => shareInvoiceWhatsapp(workingOrder, settings, salonPhone, detailFields, metadata)}>
+            <Button variant="secondary" onClick={() => setEditing(true)}>
+              <Pencil className="h-4 w-4" /> Edit invoice
+            </Button>
+            <Button variant="secondary" onClick={onClose}>
+              Close
+            </Button>
+            <Button
+              variant="secondary"
+              onClick={() =>
+                shareInvoiceWhatsapp(
+                  workingOrder,
+                  settings,
+                  salonPhone,
+                  detailFields,
+                  metadata,
+                )
+              }
+            >
               <MessageCircle className="h-4 w-4" /> WhatsApp
             </Button>
-            <Button onClick={() => printInvoice(workingOrder, settings, detailFields, metadata)}><Printer className="h-4 w-4" /> Print / PDF</Button>
+            <Button
+              onClick={() =>
+                printInvoice(workingOrder, settings, detailFields, metadata)
+              }
+            >
+              <Printer className="h-4 w-4" /> Print / PDF
+            </Button>
           </>
         )
       }
     >
       <div className="space-y-4 text-sm">
-
-
         <div className="flex items-start justify-between">
           <div>
-            <div className="text-base font-bold text-slate-900 dark:text-white">{settings.companyName}</div>
+            <div className="text-base font-bold text-slate-900 dark:text-white">
+              {settings.companyName}
+            </div>
             <div className="text-xs text-slate-400">GST Invoice</div>
           </div>
           <div className="text-right text-xs text-slate-500">
-            <div>{settings.invoicePrefix}{order.orderNo}</div>
+            <div>
+              {settings.invoicePrefix}
+              {order.orderNo}
+            </div>
             <div>Order Placed: {metadata.placementDateTime}</div>
           </div>
         </div>
 
         <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-800 space-y-1">
-          <div className="font-semibold text-slate-900 dark:text-white">Salon: {metadata.salonName}</div>
-          <div className="text-xs text-slate-600 dark:text-slate-300">Owner: {metadata.ownerName}</div>
-          <div className="text-xs text-slate-600 dark:text-slate-300">Address: {metadata.salonAddress}</div>
+          <div className="font-semibold text-slate-900 dark:text-white">
+            Salon: {metadata.salonName}
+          </div>
+          <div className="text-xs text-slate-600 dark:text-slate-300">
+            Owner: {metadata.ownerName}
+          </div>
+          <div className="text-xs text-slate-600 dark:text-slate-300">
+            Address: {metadata.salonAddress}
+          </div>
           {detailFields.placeOfSupply && (
             <div className="text-xs text-slate-600 dark:text-slate-300">
-              Place of Supply: {settings.companyState.split(",")[0] || "Maharashtra"}
+              Place of Supply:{" "}
+              {settings.companyState.split(",")[0] || "Maharashtra"}
             </div>
           )}
           {(detailFields.source || detailFields.paymentStatus) && (
             <div className="text-xs text-slate-400 mt-1 border-t border-slate-200/50 dark:border-slate-700/50 pt-1">
               {detailFields.source && <span>Channel: {order.channel}</span>}
-              {detailFields.source && detailFields.paymentStatus && <span> · </span>}
+              {detailFields.source && detailFields.paymentStatus && (
+                <span> · </span>
+              )}
               {detailFields.paymentStatus && (
                 <span>
-                  Payment: <span className={`font-semibold ${paymentStatusColorClass}`}>{statusText}</span>
+                  Payment:{" "}
+                  <span className={`font-semibold ${paymentStatusColorClass}`}>
+                    {statusText}
+                  </span>
                 </span>
               )}
             </div>
@@ -499,98 +842,267 @@ function InvoiceModal({ order, onClose }: { order: SalesOrder | null; onClose: (
 
         {editing && (
           <div className="rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800 ring-1 ring-inset ring-amber-200 dark:bg-amber-950 dark:text-amber-300 dark:ring-amber-900">
-            Editing this invoice. Item names, descriptions, qty, rate, discount and GST apply to this invoice only — they don't change the product master (unless you choose to on save). Cost is used for profit and never printed.
+            Editing this invoice. Item names, descriptions, qty, rate, discount
+            and GST apply to this invoice only — they don't change the product
+            master (unless you choose to on save). Cost is used for profit and
+            never printed.
           </div>
         )}
 
         {editing ? (
           <div className="space-y-2">
             {lines.map((l, i) => (
-              <div key={i} className="rounded-lg border border-slate-200 p-2.5 dark:border-slate-700">
+              <div
+                key={i}
+                className="rounded-lg border border-slate-200 p-2.5 dark:border-slate-700"
+              >
                 <div className="mb-2 flex items-center gap-2">
-                  <Input value={l.name} onChange={(e) => setLineAt(i, { name: e.target.value })} placeholder="Item name" className="flex-1" />
-                  <button onClick={() => removeLineAt(i)} className="rounded-lg p-2 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950"><Trash2 className="h-4 w-4" /></button>
+                  <Input
+                    value={l.name}
+                    onChange={(e) => setLineAt(i, { name: e.target.value })}
+                    placeholder="Item name"
+                    className="flex-1"
+                  />
+                  <button
+                    onClick={() => removeLineAt(i)}
+                    className="rounded-lg p-2 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
                 </div>
-                <Input value={l.description ?? ""} onChange={(e) => setLineAt(i, { description: e.target.value })} placeholder="Description (optional)" className="mb-2 text-xs" />
+                <Input
+                  value={l.description ?? ""}
+                  onChange={(e) =>
+                    setLineAt(i, { description: e.target.value })
+                  }
+                  placeholder="Description (optional)"
+                  className="mb-2 text-xs"
+                />
                 <div className="grid grid-cols-5 gap-2">
-                  <Labeled label="Qty"><Input type="number" min={1} value={l.qty} onChange={(e) => setLineAt(i, { qty: Number(e.target.value) })} /></Labeled>
-                  <Labeled label="Rate"><Input type="number" step="0.01" min={0} value={l.price} onChange={(e) => setLineAt(i, { price: Number(e.target.value) })} /></Labeled>
-                  <Labeled label="Cost"><Input type="number" step="0.01" min={0} value={l.cost} onChange={(e) => setLineAt(i, { cost: Number(e.target.value) })} /></Labeled>
-                  <Labeled label="Disc"><Input type="number" step="0.01" min={0} value={l.discount} onChange={(e) => setLineAt(i, { discount: Number(e.target.value) })} /></Labeled>
-                  <Labeled label="GST %"><Input type="number" step="0.01" min={0} value={l.gstRate} onChange={(e) => setLineAt(i, { gstRate: Number(e.target.value) })} /></Labeled>
+                  <Labeled label="Qty">
+                    <Input
+                      type="number"
+                      min={1}
+                      value={l.qty}
+                      onChange={(e) =>
+                        setLineAt(i, { qty: Number(e.target.value) })
+                      }
+                    />
+                  </Labeled>
+                  <Labeled label="Rate">
+                    <Input
+                      type="number"
+                      step="0.01"
+                      min={0}
+                      value={l.price}
+                      onChange={(e) =>
+                        setLineAt(i, { price: Number(e.target.value) })
+                      }
+                    />
+                  </Labeled>
+                  <Labeled label="Cost">
+                    <Input
+                      type="number"
+                      step="0.01"
+                      min={0}
+                      value={l.cost}
+                      onChange={(e) =>
+                        setLineAt(i, { cost: Number(e.target.value) })
+                      }
+                    />
+                  </Labeled>
+                  <Labeled label="Disc">
+                    <Input
+                      type="number"
+                      step="0.01"
+                      min={0}
+                      value={l.discount}
+                      onChange={(e) =>
+                        setLineAt(i, { discount: Number(e.target.value) })
+                      }
+                    />
+                  </Labeled>
+                  <Labeled label="GST %">
+                    <Input
+                      type="number"
+                      step="0.01"
+                      min={0}
+                      value={l.gstRate}
+                      onChange={(e) =>
+                        setLineAt(i, { gstRate: Number(e.target.value) })
+                      }
+                    />
+                  </Labeled>
                 </div>
-                <div className="mt-1.5 text-right text-xs text-slate-500">Amount: <span className="font-medium tabular-nums text-slate-700 dark:text-slate-200">{inr(lineNet(l) + (detailFields.gstColumn ? lineGst(l) : 0))}</span></div>
+                <div className="mt-1.5 text-right text-xs text-slate-500">
+                  Amount:{" "}
+                  <span className="font-medium tabular-nums text-slate-700 dark:text-slate-200">
+                    {inr(
+                      lineNet(l) + (detailFields.gstColumn ? lineGst(l) : 0),
+                    )}
+                  </span>
+                </div>
               </div>
             ))}
 
             {/* Add existing product */}
             <div className="relative">
               <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-              <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Add product — search name or SKU…" className="pl-9" />
+              <Input
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Add product — search name or SKU…"
+                className="pl-9"
+              />
               {matches.length > 0 && (
                 <div className="absolute z-20 mt-1 max-h-60 w-full overflow-y-auto rounded-lg border border-slate-200 bg-white shadow-lg dark:border-slate-700 dark:bg-slate-800">
                   {matches.map((p) => (
-                    <button key={p.id} onClick={() => handleProductClick(p)} className="flex w-full items-center justify-between px-3 py-2 text-left text-sm hover:bg-slate-100 dark:hover:bg-slate-700">
+                    <button
+                      key={p.id}
+                      onClick={() => handleProductClick(p)}
+                      className="flex w-full items-center justify-between px-3 py-2 text-left text-sm hover:bg-slate-100 dark:hover:bg-slate-700"
+                    >
                       <span>
-                        <span className="font-medium text-slate-900 dark:text-white">{p.name}</span>
+                        <span className="font-medium text-slate-900 dark:text-white">
+                          {p.name}
+                        </span>
                         {(p.brand || p.category || p.categoryName) && (
                           <span className="ml-2 text-xs text-slate-400">
-                            ({[p.brand, p.category || p.categoryName].filter(Boolean).join(" · ")})
+                            (
+                            {[p.brand, p.category || p.categoryName]
+                              .filter(Boolean)
+                              .join(" · ")}
+                            )
                           </span>
                         )}
                         {p.variants && p.variants.length > 0 && (
                           <span className="ml-2 text-[10px] font-medium text-blue-600">
-                            ({p.variants.length} variant{p.variants.length > 1 ? "s" : ""})
+                            ({p.variants.length} variant
+                            {p.variants.length > 1 ? "s" : ""})
                           </span>
                         )}
                       </span>
-                      <span className="text-xs text-slate-400">{inr(p.sellingPrice)} · GST {p.gstRate}%</span>
+                      <span className="text-xs text-slate-400">
+                        {inr(p.sellingPrice)} · GST {p.gstRate}%
+                      </span>
                     </button>
                   ))}
                 </div>
               )}
             </div>
-            <Button variant="ghost" onClick={() => setQuickAdd(true)} className="text-indigo-600"><PackagePlus className="h-4 w-4" /> Create new product</Button>
+            <Button
+              variant="ghost"
+              onClick={() => setQuickAdd(true)}
+              className="text-indigo-600"
+            >
+              <PackagePlus className="h-4 w-4" /> Create new product
+            </Button>
             {/* Delivery status settings */}
-            <div className="rounded-lg border border-slate-200 p-3 dark:border-slate-700 space-y-3">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold uppercase tracking-wide text-slate-400">Delivery Status</span>
-                <label className="relative inline-flex items-center cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={deliveryEnabled}
-                    onChange={(e) => setDeliveryEnabled(e.target.checked)}
-                    className="sr-only peer"
-                  />
-                  <div className="w-9 h-5 bg-slate-200 peer-focus:outline-none rounded-full peer dark:bg-slate-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all dark:border-slate-600 peer-checked:bg-indigo-600"></div>
-                  <span className="ml-2 text-xs font-medium text-slate-700 dark:text-slate-200">
-                    {deliveryEnabled ? "Enabled" : "Disabled"}
-                  </span>
-                </label>
-              </div>
-              {deliveryEnabled && (
-                <Field label="Delivery Charge Amount (₹)">
-                  <Input
-                    type="number"
-                    step="0.01"
-                    min={0}
-                    value={deliveryAmount || ""}
-                    onChange={(e) => setDeliveryAmount(Math.max(0, Number(e.target.value)))}
-                    placeholder="0 (Free Delivery)"
-                  />
-                </Field>
-              )}
-            </div>
+            
+{/* Delivery status settings */}
+<div className="rounded-lg border border-slate-200 p-3 dark:border-slate-700 space-y-3">
+  <div className="flex items-center justify-between flex-wrap gap-3">
+    <span className="text-xs font-semibold uppercase tracking-wide text-slate-400">
+      Delivery Status
+    </span>
 
+    <div className="flex items-center gap-4">
+
+      {/* Emergency Delivery Toggle */}
+      <label className="relative inline-flex items-center cursor-pointer select-none">
+        <input
+          type="checkbox"
+          checked={deliveryType === "emergency"}
+          disabled={!deliveryEnabled}
+          onChange={(e) => {
+            const isEmergency = e.target.checked;
+
+            if (isEmergency) {
+              setNormalDeliveryAmount(deliveryAmount);
+              setDeliveryAmount(emergencyDeliveryAmount);
+              setDeliveryType("emergency");
+            } else {
+              setEmergencyDeliveryAmount(deliveryAmount);
+              setDeliveryAmount(normalDeliveryAmount);
+              setDeliveryType("normal");
+            }
+          }}
+          className="sr-only peer"
+        />
+
+        <div className="w-9 h-5 bg-slate-200 rounded-full peer dark:bg-slate-700 peer-checked:bg-orange-500 peer-disabled:opacity-50 after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-full" />
+
+        <span className="ml-2 text-xs font-medium text-orange-600 dark:text-orange-400">
+          Emergency
+        </span>
+      </label>
+
+      {/* Existing Delivery Enabled Toggle */}
+      <label className="relative inline-flex items-center cursor-pointer select-none">
+        <input
+          type="checkbox"
+          checked={deliveryEnabled}
+          onChange={(e) => setDeliveryEnabled(e.target.checked)}
+          className="sr-only peer"
+        />
+
+        <div className="w-9 h-5 bg-slate-200 peer-focus:outline-none rounded-full peer dark:bg-slate-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all dark:border-slate-600 peer-checked:bg-indigo-600" />
+
+        <span className="ml-2 text-xs font-medium text-slate-700 dark:text-slate-200">
+          {deliveryEnabled ? "Enabled" : "Disabled"}
+        </span>
+      </label>
+
+    </div>
+  </div>
+
+  {deliveryEnabled && (
+    <Field
+      label={
+        deliveryType === "emergency"
+          ? "Emergency Delivery Charge (₹)"
+          : "Delivery Charge Amount (₹)"
+      }
+    >
+      <Input
+        type="number"
+        step="0.01"
+        min={0}
+        value={deliveryAmount || ""}
+        onChange={(e) => {
+          const amount = Math.max(0, Number(e.target.value) || 0);
+
+          setDeliveryAmount(amount);
+
+          if (deliveryType === "emergency") {
+            setEmergencyDeliveryAmount(amount);
+          } else {
+            setNormalDeliveryAmount(amount);
+          }
+        }}
+        placeholder="0 (Free Delivery)"
+      />
+    </Field>
+  )}
+</div>
+
+              
             {/* Show / Hide Fields Options */}
             <div className="rounded-lg border border-slate-200 p-3 dark:border-slate-700 space-y-2">
-              <div className="text-xs font-semibold uppercase tracking-wider text-slate-400">Show / Hide Fields on Invoice</div>
+              <div className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                Show / Hide Fields on Invoice
+              </div>
               <div className="grid grid-cols-2 gap-x-4 gap-y-2 sm:grid-cols-4">
                 <label className="inline-flex items-center cursor-pointer gap-2 select-none text-xs font-medium text-slate-700 dark:text-slate-200">
                   <input
                     type="checkbox"
                     checked={detailFields.amountPaid}
-                    onChange={(e) => setDetailFields((prev) => ({ ...prev, amountPaid: e.target.checked }))}
+                    onChange={(e) =>
+                      setDetailFields((prev) => ({
+                        ...prev,
+                        amountPaid: e.target.checked,
+                      }))
+                    }
                     className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 h-4 w-4 cursor-pointer"
                   />
                   <span>Amount Paid</span>
@@ -599,7 +1111,12 @@ function InvoiceModal({ order, onClose }: { order: SalesOrder | null; onClose: (
                   <input
                     type="checkbox"
                     checked={detailFields.amountToBePaid}
-                    onChange={(e) => setDetailFields((prev) => ({ ...prev, amountToBePaid: e.target.checked }))}
+                    onChange={(e) =>
+                      setDetailFields((prev) => ({
+                        ...prev,
+                        amountToBePaid: e.target.checked,
+                      }))
+                    }
                     className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 h-4 w-4 cursor-pointer"
                   />
                   <span>Amount To Be Paid</span>
@@ -608,7 +1125,12 @@ function InvoiceModal({ order, onClose }: { order: SalesOrder | null; onClose: (
                   <input
                     type="checkbox"
                     checked={detailFields.paymentStatus}
-                    onChange={(e) => setDetailFields((prev) => ({ ...prev, paymentStatus: e.target.checked }))}
+                    onChange={(e) =>
+                      setDetailFields((prev) => ({
+                        ...prev,
+                        paymentStatus: e.target.checked,
+                      }))
+                    }
                     className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 h-4 w-4 cursor-pointer"
                   />
                   <span>Payment Status</span>
@@ -617,7 +1139,12 @@ function InvoiceModal({ order, onClose }: { order: SalesOrder | null; onClose: (
                   <input
                     type="checkbox"
                     checked={detailFields.totalGst}
-                    onChange={(e) => setDetailFields((prev) => ({ ...prev, totalGst: e.target.checked }))}
+                    onChange={(e) =>
+                      setDetailFields((prev) => ({
+                        ...prev,
+                        totalGst: e.target.checked,
+                      }))
+                    }
                     className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 h-4 w-4 cursor-pointer"
                   />
                   <span>Total GST</span>
@@ -626,7 +1153,12 @@ function InvoiceModal({ order, onClose }: { order: SalesOrder | null; onClose: (
                   <input
                     type="checkbox"
                     checked={detailFields.gstColumn}
-                    onChange={(e) => setDetailFields((prev) => ({ ...prev, gstColumn: e.target.checked }))}
+                    onChange={(e) =>
+                      setDetailFields((prev) => ({
+                        ...prev,
+                        gstColumn: e.target.checked,
+                      }))
+                    }
                     className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 h-4 w-4 cursor-pointer"
                   />
                   <span>GST Column</span>
@@ -635,7 +1167,12 @@ function InvoiceModal({ order, onClose }: { order: SalesOrder | null; onClose: (
                   <input
                     type="checkbox"
                     checked={detailFields.source}
-                    onChange={(e) => setDetailFields((prev) => ({ ...prev, source: e.target.checked }))}
+                    onChange={(e) =>
+                      setDetailFields((prev) => ({
+                        ...prev,
+                        source: e.target.checked,
+                      }))
+                    }
                     className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 h-4 w-4 cursor-pointer"
                   />
                   <span>Source</span>
@@ -644,7 +1181,12 @@ function InvoiceModal({ order, onClose }: { order: SalesOrder | null; onClose: (
                   <input
                     type="checkbox"
                     checked={detailFields.placeOfSupply}
-                    onChange={(e) => setDetailFields((prev) => ({ ...prev, placeOfSupply: e.target.checked }))}
+                    onChange={(e) =>
+                      setDetailFields((prev) => ({
+                        ...prev,
+                        placeOfSupply: e.target.checked,
+                      }))
+                    }
                     className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 h-4 w-4 cursor-pointer"
                   />
                   <span>Place of Supply</span>
@@ -655,23 +1197,61 @@ function InvoiceModal({ order, onClose }: { order: SalesOrder | null; onClose: (
             {/* Extra charges */}
             <div className="rounded-lg border border-slate-200 p-3 dark:border-slate-700">
               <div className="mb-2 flex items-center justify-between">
-                <span className="text-xs font-semibold uppercase tracking-wide text-slate-400">Extra charges</span>
-                <button onClick={addCharge} className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600"><Plus className="h-3.5 w-3.5" /> Add charge</button>
+                <span className="text-xs font-semibold uppercase tracking-wide text-slate-400">
+                  Extra charges
+                </span>
+                <button
+                  onClick={addCharge}
+                  className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600"
+                >
+                  <Plus className="h-3.5 w-3.5" /> Add charge
+                </button>
               </div>
-              {charges.length === 0 && <p className="text-xs text-slate-400">No extra charges. Add surge, delivery, packaging, round-off, etc.</p>}
+              {charges.length === 0 && (
+                <p className="text-xs text-slate-400">
+                  No extra charges. Add surge, delivery, packaging, round-off,
+                  etc.
+                </p>
+              )}
               <div className="space-y-2">
                 {charges.map((c, i) => (
                   <div key={c.id} className="flex items-center gap-2">
-                    <Input value={c.label} onChange={(e) => setChargeAt(i, { label: e.target.value })} placeholder="Charge name (e.g. Delivery)" className="flex-1" />
-                    <Input type="number" step="0.01" value={c.amount} onChange={(e) => setChargeAt(i, { amount: Number(e.target.value) })} placeholder="Amount" className="w-28" />
-                    <button onClick={() => removeChargeAt(i)} className="rounded-lg p-2 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950"><Trash2 className="h-4 w-4" /></button>
+                    <Input
+                      value={c.label}
+                      onChange={(e) =>
+                        setChargeAt(i, { label: e.target.value })
+                      }
+                      placeholder="Charge name (e.g. Delivery)"
+                      className="flex-1"
+                    />
+                    <Input
+                      type="number"
+                      step="0.01"
+                      value={c.amount}
+                      onChange={(e) =>
+                        setChargeAt(i, { amount: Number(e.target.value) })
+                      }
+                      placeholder="Amount"
+                      className="w-28"
+                    />
+                    <button
+                      onClick={() => removeChargeAt(i)}
+                      className="rounded-lg p-2 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
                   </div>
                 ))}
               </div>
             </div>
 
             <Field label="Invoice note (shown to customer on the invoice)">
-              <Textarea rows={2} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Thank you for your business. Payment due within 7 days…" />
+              <Textarea
+                rows={2}
+                value={note}
+                onChange={(e) => setNote(e.target.value)}
+                placeholder="Thank you for your business. Payment due within 7 days…"
+              />
             </Field>
           </div>
         ) : (
@@ -683,7 +1263,9 @@ function InvoiceModal({ order, onClose }: { order: SalesOrder | null; onClose: (
                 <th className="py-2 text-right">SP</th>
                 <th className="py-2 text-right">Cost</th>
                 <th className="py-2 text-right">Margin/Profit</th>
-                {detailFields.gstColumn && <th className="py-2 text-right">GST %</th>}
+                {detailFields.gstColumn && (
+                  <th className="py-2 text-right">GST %</th>
+                )}
                 <th className="py-2 text-right">Amount</th>
               </tr>
             </thead>
@@ -696,17 +1278,38 @@ function InvoiceModal({ order, onClose }: { order: SalesOrder | null; onClose: (
                 const displayCost = hasCost ? inr(cost) : "—";
                 const displayProfit = hasCost ? inr(profitVal) : "—";
                 return (
-                  <tr key={i} className="border-b border-slate-100 dark:border-slate-800">
+                  <tr
+                    key={i}
+                    className="border-b border-slate-100 dark:border-slate-800"
+                  >
                     <td className="py-2 text-slate-700 dark:text-slate-200">
                       {l.name}
-                      {l.description && <div className="text-xs text-slate-400">{l.description}</div>}
+                      {l.description && (
+                        <div className="text-xs text-slate-400">
+                          {l.description}
+                        </div>
+                      )}
                     </td>
                     <td className="py-2 text-right tabular-nums">{l.qty}</td>
-                    <td className="py-2 text-right tabular-nums">{inr(l.price)}</td>
-                    <td className="py-2 text-right tabular-nums">{displayCost}</td>
-                    <td className="py-2 text-right tabular-nums">{displayProfit}</td>
-                    {detailFields.gstColumn && <td className="py-2 text-right tabular-nums">{l.gstRate}%</td>}
-                    <td className="py-2 text-right font-medium tabular-nums">{inr(lineNet(l) + (detailFields.gstColumn ? lineGst(l) : 0))}</td>
+                    <td className="py-2 text-right tabular-nums">
+                      {inr(l.price)}
+                    </td>
+                    <td className="py-2 text-right tabular-nums">
+                      {displayCost}
+                    </td>
+                    <td className="py-2 text-right tabular-nums">
+                      {displayProfit}
+                    </td>
+                    {detailFields.gstColumn && (
+                      <td className="py-2 text-right tabular-nums">
+                        {l.gstRate}%
+                      </td>
+                    )}
+                    <td className="py-2 text-right font-medium tabular-nums">
+                      {inr(
+                        lineNet(l) + (detailFields.gstColumn ? lineGst(l) : 0),
+                      )}
+                    </td>
                   </tr>
                 );
               })}
@@ -716,27 +1319,58 @@ function InvoiceModal({ order, onClose }: { order: SalesOrder | null; onClose: (
 
         <div className="ml-auto w-72 space-y-1 border-t border-slate-100 dark:border-slate-800 pt-3">
           <Line k="Subtotal" v={inr(totals.subtotal)} />
-          {totals.discountTotal > 0 && <Line k="Discount" v={`- ${inr(totals.discountTotal)}`} />}
+          {totals.discountTotal > 0 && (
+            <Line k="Discount" v={`- ${inr(totals.discountTotal)}`} />
+          )}
           {/* Display general extra charges */}
           {charges.map((c) => (
             <Line key={c.id} k={c.label || "Charge"} v={inr(c.amount)} />
           ))}
           {/* Display Delivery Charges if enabled */}
           {deliveryEnabled && (
-            <Line k="Delivery Charges" v={deliveryAmount === 0 ? "Free" : inr(deliveryAmount)} />
+            <Line
+              k="Delivery Charges"
+              v={deliveryAmount === 0 ? "Free" : inr(deliveryAmount)}
+            />
           )}
-          {detailFields.totalGst && <Line k="Total GST" v={inr(totals.gstTotal)} />}
+          {detailFields.totalGst && (
+            <Line k="Total GST" v={inr(totals.gstTotal)} />
+          )}
           <div className="border-t border-slate-200 my-1 pt-1 dark:border-slate-700"></div>
           <Line k="Bill Amount" v={inr(totals.total)} bold />
-          {detailFields.amountPaid && <Line k="Amount Paid" v={inr(amountPaid)} />}
-          {detailFields.amountToBePaid && <Line k="Amount To Be Paid" v={inr(balanceAmount)} />}
+
+          {previousBalance > 0 && (
+            <>
+              <Line k="Previous Outstanding Balance" v={inr(previousBalance)} />
+
+              <Line
+                k="Total Amount Due"
+                v={inr(previousBalance + balanceAmount)}
+                bold
+              />
+            </>
+          )}
+
+          {detailFields.amountPaid && (
+            <Line k="Amount Paid" v={inr(amountPaid)} />
+          )}
+
+          {detailFields.amountToBePaid && (
+            <Line
+              k="Amount To Be Paid"
+              v={inr(previousBalance + balanceAmount)}
+            />
+          )}
           {detailFields.paymentStatus && (
             <div className="flex justify-between text-sm text-slate-500 py-1">
               <span>Payment Status</span>
               <Badge color={statusColor}>{statusText}</Badge>
             </div>
           )}
-          <Line k="Total Profit/Margin" v={`${inr(totals.profit)} ${totals.subtotal > 0 ? `(${((totals.profit / totals.subtotal) * 100).toFixed(1)}%)` : ""}`} />
+          <Line
+            k="Total Profit/Margin"
+            v={`${inr(totals.profit)} ${totals.subtotal > 0 ? `(${((totals.profit / totals.subtotal) * 100).toFixed(1)}%)` : ""}`}
+          />
         </div>
 
         {savings > 0 && (
@@ -748,12 +1382,22 @@ function InvoiceModal({ order, onClose }: { order: SalesOrder | null; onClose: (
         )}
 
         {!editing && note && (
-          <div className="rounded-lg bg-slate-50 p-3 text-xs text-slate-500 dark:bg-slate-800">{note}</div>
+          <div className="rounded-lg bg-slate-50 p-3 text-xs text-slate-500 dark:bg-slate-800">
+            {note}
+          </div>
         )}
       </div>
 
       {/* Quick create-new-product */}
-      <QuickAddProduct open={quickAdd} onClose={() => setQuickAdd(false)} defaultGst={settings.defaultGst} onCreated={(p) => { addProductLine(p); setQuickAdd(false); }} />
+      <QuickAddProduct
+        open={quickAdd}
+        onClose={() => setQuickAdd(false)}
+        defaultGst={settings.defaultGst}
+        onCreated={(p) => {
+          addProductLine(p);
+          setQuickAdd(false);
+        }}
+      />
 
       {/* "Ask each time" save-scope prompt */}
       <Modal
@@ -762,8 +1406,18 @@ function InvoiceModal({ order, onClose }: { order: SalesOrder | null; onClose: (
         title="Save invoice changes"
         footer={
           <>
-            <Button variant="secondary" onClick={() => setAskSave(false)} disabled={saving}>Cancel</Button>
-            <Button variant="secondary" onClick={() => applySave(false)} disabled={saving}>
+            <Button
+              variant="secondary"
+              onClick={() => setAskSave(false)}
+              disabled={saving}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="secondary"
+              onClick={() => applySave(false)}
+              disabled={saving}
+            >
               {saving ? "Saving…" : "This invoice only"}
             </Button>
             <Button onClick={() => applySave(true)} disabled={saving}>
@@ -773,8 +1427,10 @@ function InvoiceModal({ order, onClose }: { order: SalesOrder | null; onClose: (
         }
       >
         <p className="text-sm text-slate-600 dark:text-slate-300">
-          Save edits to <b>{order.orderNo}</b>. Item names, descriptions, charges and the note always apply to this invoice only.
-          Should changed <b>rate/cost</b> also update the product master prices (affecting future orders)?
+          Save edits to <b>{order.orderNo}</b>. Item names, descriptions,
+          charges and the note always apply to this invoice only. Should changed{" "}
+          <b>rate/cost</b> also update the product master prices (affecting
+          future orders)?
         </p>
       </Modal>
 
@@ -783,7 +1439,14 @@ function InvoiceModal({ order, onClose }: { order: SalesOrder | null; onClose: (
           open={!!variantPickerProduct}
           onClose={() => setVariantPickerProduct(null)}
           title={`Select variant — ${variantPickerProduct.name}`}
-          footer={<Button variant="ghost" onClick={() => setVariantPickerProduct(null)}>Cancel</Button>}
+          footer={
+            <Button
+              variant="ghost"
+              onClick={() => setVariantPickerProduct(null)}
+            >
+              Cancel
+            </Button>
+          }
         >
           <div className="p-4 space-y-2">
             {variantPickerProduct.variants.map((v: any) => (
@@ -796,14 +1459,23 @@ function InvoiceModal({ order, onClose }: { order: SalesOrder | null; onClose: (
                   <p className="font-medium text-slate-900 dark:text-white">
                     {v.value || v.shadeName || v.name || v.attribute || v.id}
                   </p>
-                  {v.sku && <p className="text-xs text-slate-400 font-mono">{v.sku}</p>}
+                  {v.sku && (
+                    <p className="text-xs text-slate-400 font-mono">{v.sku}</p>
+                  )}
                 </div>
                 <div className="text-right">
                   <p className="font-semibold text-slate-900 dark:text-white">
-                    {inr(v.price ?? variantPickerProduct.sellingPrice ?? variantPickerProduct.price ?? 0)}
+                    {inr(
+                      v.price ??
+                        variantPickerProduct.sellingPrice ??
+                        variantPickerProduct.price ??
+                        0,
+                    )}
                   </p>
                   {v.stock != null && (
-                    <p className={`text-xs ${v.stock > 0 ? "text-green-600 font-medium" : "text-red-500 font-medium"}`}>
+                    <p
+                      className={`text-xs ${v.stock > 0 ? "text-green-600 font-medium" : "text-red-500 font-medium"}`}
+                    >
                       {v.stock} left
                     </p>
                   )}
@@ -817,27 +1489,69 @@ function InvoiceModal({ order, onClose }: { order: SalesOrder | null; onClose: (
   );
 }
 
-function Labeled({ label, children }: { label: string; children: React.ReactNode }) {
+function Labeled({
+  label,
+  children,
+}: {
+  label: string;
+  children: React.ReactNode;
+}) {
   return (
     <label className="block">
-      <span className="mb-0.5 block text-[10px] uppercase tracking-wide text-slate-400">{label}</span>
+      <span className="mb-0.5 block text-[10px] uppercase tracking-wide text-slate-400">
+        {label}
+      </span>
       {children}
     </label>
   );
 }
 
-function QuickAddProduct({ open, onClose, defaultGst, onCreated }: { open: boolean; onClose: () => void; defaultGst: number; onCreated: (p: Product) => void }) {
-  const [f, setF] = useState({ name: "", sku: "", brand: "", category: "", costPrice: 0, sellingPrice: 0, gstRate: defaultGst });
+function QuickAddProduct({
+  open,
+  onClose,
+  defaultGst,
+  onCreated,
+}: {
+  open: boolean;
+  onClose: () => void;
+  defaultGst: number;
+  onCreated: (p: Product) => void;
+}) {
+  const [f, setF] = useState({
+    name: "",
+    sku: "",
+    brand: "",
+    category: "",
+    costPrice: 0,
+    sellingPrice: 0,
+    gstRate: defaultGst,
+  });
   const set = (k: keyof typeof f, v: string | number) => setF({ ...f, [k]: v });
 
-  useEffect(() => { if (open) setF({ name: "", sku: "", brand: "", category: "", costPrice: 0, sellingPrice: 0, gstRate: defaultGst }); }, [open, defaultGst]);
+  useEffect(() => {
+    if (open)
+      setF({
+        name: "",
+        sku: "",
+        brand: "",
+        category: "",
+        costPrice: 0,
+        sellingPrice: 0,
+        gstRate: defaultGst,
+      });
+  }, [open, defaultGst]);
 
   const create = async () => {
-    if (f.name.trim().length < 2) { toast.error("Enter a product name"); return; }
+    if (f.name.trim().length < 2) {
+      toast.error("Enter a product name");
+      return;
+    }
     const p: Product = {
       id: uid(),
       name: f.name.trim(),
-      sku: f.sku.trim() || f.name.trim().slice(0, 3).toUpperCase() + "-" + uid().slice(0, 4),
+      sku:
+        f.sku.trim() ||
+        f.name.trim().slice(0, 3).toUpperCase() + "-" + uid().slice(0, 4),
       brand: f.brand.trim(),
       category: f.category.trim() || "Uncategorized",
       unit: "pcs",
@@ -857,34 +1571,100 @@ function QuickAddProduct({ open, onClose, defaultGst, onCreated }: { open: boole
   };
 
   return (
-    <Modal open={open} onClose={onClose} title="Create new product"
-      footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button onClick={create}>Create & add</Button></>}>
+    <Modal
+      open={open}
+      onClose={onClose}
+      title="Create new product"
+      footer={
+        <>
+          <Button variant="secondary" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button onClick={create}>Create & add</Button>
+        </>
+      }
+    >
       <div className="grid grid-cols-2 gap-3">
-        <Field label="Name"><Input value={f.name} onChange={(e) => set("name", e.target.value)} /></Field>
-        <Field label="SKU"><Input value={f.sku} onChange={(e) => set("sku", e.target.value)} placeholder="(auto if blank)" /></Field>
-        <Field label="Brand"><Input value={f.brand} onChange={(e) => set("brand", e.target.value)} /></Field>
-        <Field label="Category"><Input value={f.category} onChange={(e) => set("category", e.target.value)} /></Field>
-        <Field label="Cost price (₹)"><Input type="number" step="0.01" value={f.costPrice} onChange={(e) => set("costPrice", Number(e.target.value))} /></Field>
-        <Field label="Selling price (₹)"><Input type="number" step="0.01" value={f.sellingPrice} onChange={(e) => set("sellingPrice", Number(e.target.value))} /></Field>
-        <Field label="GST %"><Input type="number" step="0.01" value={f.gstRate} onChange={(e) => set("gstRate", Number(e.target.value))} /></Field>
+        <Field label="Name">
+          <Input value={f.name} onChange={(e) => set("name", e.target.value)} />
+        </Field>
+        <Field label="SKU">
+          <Input
+            value={f.sku}
+            onChange={(e) => set("sku", e.target.value)}
+            placeholder="(auto if blank)"
+          />
+        </Field>
+        <Field label="Brand">
+          <Input
+            value={f.brand}
+            onChange={(e) => set("brand", e.target.value)}
+          />
+        </Field>
+        <Field label="Category">
+          <Input
+            value={f.category}
+            onChange={(e) => set("category", e.target.value)}
+          />
+        </Field>
+        <Field label="Cost price (₹)">
+          <Input
+            type="number"
+            step="0.01"
+            value={f.costPrice}
+            onChange={(e) => set("costPrice", Number(e.target.value))}
+          />
+        </Field>
+        <Field label="Selling price (₹)">
+          <Input
+            type="number"
+            step="0.01"
+            value={f.sellingPrice}
+            onChange={(e) => set("sellingPrice", Number(e.target.value))}
+          />
+        </Field>
+        <Field label="GST %">
+          <Input
+            type="number"
+            step="0.01"
+            value={f.gstRate}
+            onChange={(e) => set("gstRate", Number(e.target.value))}
+          />
+        </Field>
       </div>
     </Modal>
   );
 }
 
 function Line({ k, v, bold }: { k: string; v: string; bold?: boolean }) {
-  return <div className={`flex justify-between text-sm ${bold ? "font-bold text-slate-900 dark:text-white" : "text-slate-500"}`}><span>{k}</span><span className="tabular-nums">{v}</span></div>;
+  return (
+    <div
+      className={`flex justify-between text-sm ${bold ? "font-bold text-slate-900 dark:text-white" : "text-slate-500"}`}
+    >
+      <span>{k}</span>
+      <span className="tabular-nums">{v}</span>
+    </div>
+  );
 }
 
 export default function SalesOrders() {
   const navigate = useNavigate();
   const rawAdminOrders = useDataStore((s) => (s as any).adminOrders || []);
-  const adminOrders = useMemo(() => rawAdminOrders.filter((o: any) => o.isDeleted !== true), [rawAdminOrders]);
+  const adminOrders = useMemo(
+    () => rawAdminOrders.filter((o: any) => o.isDeleted !== true),
+    [rawAdminOrders],
+  );
   const rawSalesOrders = useDataStore((s) => s.salesOrders || []);
   const rawAdminCustomers = useDataStore((s: any) => s.adminCustomers || []);
-  const adminCustomers = useMemo(() => rawAdminCustomers.filter((c: any) => c.isDeleted !== true), [rawAdminCustomers]);
+  const adminCustomers = useMemo(
+    () => rawAdminCustomers.filter((c: any) => c.isDeleted !== true),
+    [rawAdminCustomers],
+  );
   const rawSalons = useDataStore((s) => s.salons || []);
-  const salons = useMemo(() => rawSalons.filter((s: any) => s.isDeleted !== true), [rawSalons]);
+  const salons = useMemo(
+    () => rawSalons.filter((s: any) => s.isDeleted !== true),
+    [rawSalons],
+  );
 
   // Merge admin orders and inventory salesOrders using the orderMerger service.
   const orders = useMemo(() => {
@@ -910,9 +1690,17 @@ export default function SalesOrders() {
 
           if (!isModified) {
             try {
-              await deleteToBin("sales_order", o.id, o.orderNo || o.id, o, "salesOrders");
+              await deleteToBin(
+                "sales_order",
+                o.id,
+                o.orderNo || o.id,
+                o,
+                "salesOrders",
+              );
               if (active) {
-                toast.success(`Order ${o.orderNo || o.id} deleted from admin, moved to Recycle Bin`);
+                toast.success(
+                  `Order ${o.orderNo || o.id} deleted from admin, moved to Recycle Bin`,
+                );
               }
             } catch (err) {
               console.error("Auto soft-delete failed for order:", o.id, err);
@@ -930,39 +1718,72 @@ export default function SalesOrders() {
   // Persistent Filter State across navigation
   const initialFilters = useMemo(() => {
     try {
-      const raw = sessionStorage.getItem("pc_sales_orders_filters") || localStorage.getItem("pc_sales_orders_filters");
+      const raw =
+        sessionStorage.getItem("pc_sales_orders_filters") ||
+        localStorage.getItem("pc_sales_orders_filters");
       if (raw) return JSON.parse(raw);
-    } catch { /* ignore */ }
+    } catch {
+      /* ignore */
+    }
     return {};
   }, []);
 
   // Filter States (Multi-select OR logic within categories)
-  const [selectedStatuses, setSelectedStatuses] = useState<string[]>(initialFilters.selectedStatuses || []);
-  const [channel, setChannel] = useState<string>(initialFilters.channel || "all");
-  const [selectedPayments, setSelectedPayments] = useState<string[]>(initialFilters.selectedPayments || []);
+  const [selectedStatuses, setSelectedStatuses] = useState<string[]>(
+    initialFilters.selectedStatuses || [],
+  );
+  const [channel, setChannel] = useState<string>(
+    initialFilters.channel || "all",
+  );
+  const [selectedPayments, setSelectedPayments] = useState<string[]>(
+    initialFilters.selectedPayments || [],
+  );
   const [invoice, setInvoice] = useState<SalesOrder | null>(null);
   const [notify, setNotify] = useState<SalesOrder | null>(null);
-  const [deliveryModalOrder, setDeliveryModalOrder] = useState<SalesOrder | null>(null);
+  const [deliveryModalOrder, setDeliveryModalOrder] =
+    useState<SalesOrder | null>(null);
 
   // Omnibox Search State with Target Field
-  const [searchQuery, setSearchQuery] = useState<string>(initialFilters.searchQuery || "");
-  const [searchTarget, setSearchTarget] = useState<"all" | "salon" | "orderNo" | "product">(initialFilters.searchTarget || "all");
+  const [searchQuery, setSearchQuery] = useState<string>(
+    initialFilters.searchQuery || "",
+  );
+  const [searchTarget, setSearchTarget] = useState<
+    "all" | "salon" | "orderNo" | "product"
+  >(initialFilters.searchTarget || "all");
   const [showSearchDropdown, setShowSearchDropdown] = useState(false);
   const searchContainerRef = useRef<HTMLDivElement>(null);
 
   // Date Filtering State with Basis (Placed vs Delivery vs Expected)
-  const [dateBasis, setDateBasis] = useState<"placed" | "delivered" | "expected">(initialFilters.dateBasis || "placed");
-  const [dateFilter, setDateFilter] = useState<"all" | "today" | "week" | "month" | "custom">(initialFilters.dateFilter || "all");
-  const [customStart, setCustomStart] = useState<string>(initialFilters.customStart || "");
-  const [customEnd, setCustomEnd] = useState<string>(initialFilters.customEnd || "");
+  const [dateBasis, setDateBasis] = useState<
+    "placed" | "delivered" | "expected"
+  >(initialFilters.dateBasis || "placed");
+  const [dateFilter, setDateFilter] = useState<
+    "all" | "today" | "week" | "month" | "custom"
+  >(initialFilters.dateFilter || "all");
+  const [customStart, setCustomStart] = useState<string>(
+    initialFilters.customStart || "",
+  );
+  const [customEnd, setCustomEnd] = useState<string>(
+    initialFilters.customEnd || "",
+  );
 
   // Quick Preset Shortcuts
-  const [activePreset, setActivePreset] = useState<string | null>(initialFilters.activePreset ?? null);
+  const [activePreset, setActivePreset] = useState<string | null>(
+    initialFilters.activePreset ?? null,
+  );
 
-  const [statsMode, setStatsMode] = useState<"paid" | "all">(initialFilters.statsMode || "paid");
-  const [amountFilter, setAmountFilter] = useState<"all" | "under5k" | "5k-20k" | "over20k" | "custom">(initialFilters.amountFilter || "all");
-  const [customMinAmount, setCustomMinAmount] = useState<string>(initialFilters.customMinAmount || "");
-  const [customMaxAmount, setCustomMaxAmount] = useState<string>(initialFilters.customMaxAmount || "");
+  const [statsMode, setStatsMode] = useState<"paid" | "all">(
+    initialFilters.statsMode || "paid",
+  );
+  const [amountFilter, setAmountFilter] = useState<
+    "all" | "under5k" | "5k-20k" | "over20k" | "custom"
+  >(initialFilters.amountFilter || "all");
+  const [customMinAmount, setCustomMinAmount] = useState<string>(
+    initialFilters.customMinAmount || "",
+  );
+  const [customMaxAmount, setCustomMaxAmount] = useState<string>(
+    initialFilters.customMaxAmount || "",
+  );
 
   // Synchronize active filters to storage so they survive page navigation
   useEffect(() => {
@@ -986,7 +1807,9 @@ export default function SalesOrders() {
       const json = JSON.stringify(toSave);
       sessionStorage.setItem("pc_sales_orders_filters", json);
       localStorage.setItem("pc_sales_orders_filters", json);
-    } catch { /* ignore */ }
+    } catch {
+      /* ignore */
+    }
   }, [
     selectedStatuses,
     channel,
@@ -1007,7 +1830,10 @@ export default function SalesOrders() {
   // Close search dropdown on click outside
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
-      if (searchContainerRef.current && !searchContainerRef.current.contains(e.target as Node)) {
+      if (
+        searchContainerRef.current &&
+        !searchContainerRef.current.contains(e.target as Node)
+      ) {
         setShowSearchDropdown(false);
       }
     };
@@ -1045,7 +1871,9 @@ export default function SalesOrders() {
     });
   };
 
-  const applyPreset = (presetKey: "toDeliver" | "lateSLA" | "deliveredUnpaid" | "emergency") => {
+  const applyPreset = (
+    presetKey: "toDeliver" | "lateSLA" | "deliveredUnpaid" | "emergency",
+  ) => {
     if (activePreset === presetKey) {
       setActivePreset(null);
       setSelectedStatuses([]);
@@ -1082,7 +1910,9 @@ export default function SalesOrders() {
     try {
       sessionStorage.removeItem("pc_sales_orders_filters");
       localStorage.removeItem("pc_sales_orders_filters");
-    } catch { /* ignore */ }
+    } catch {
+      /* ignore */
+    }
   };
 
   const hasActiveFilters = Boolean(
@@ -1092,10 +1922,13 @@ export default function SalesOrders() {
     amountFilter !== "all" ||
     channel !== "all" ||
     searchQuery.trim() !== "" ||
-    activePreset !== null
+    activePreset !== null,
   );
 
-  const getOrderDate = (o: SalesOrder, basis: "placed" | "delivered" | "expected"): number | null => {
+  const getOrderDate = (
+    o: SalesOrder,
+    basis: "placed" | "delivered" | "expected",
+  ): number | null => {
     if (basis === "placed") return o.createdAt;
     if (basis === "delivered") {
       if (o.deliveredAt) return o.deliveredAt;
@@ -1129,7 +1962,9 @@ export default function SalesOrders() {
       }
       if (dateFilter === "custom") {
         const start = customStart ? new Date(customStart).getTime() : 0;
-        const end = customEnd ? new Date(customEnd).getTime() + 86400000 - 1 : Infinity;
+        const end = customEnd
+          ? new Date(customEnd).getTime() + 86400000 - 1
+          : Infinity;
         return ts >= start && ts <= end;
       }
       return true;
@@ -1167,7 +2002,12 @@ export default function SalesOrders() {
         if (activePreset === "lateSLA") {
           const now = Date.now();
           const targetDate = o.expectedDelivery || o.targetSLA;
-          const isLate = Boolean(targetDate && targetDate < now && o.status !== "Delivered" && o.status !== "Cancelled");
+          const isLate = Boolean(
+            targetDate &&
+            targetDate < now &&
+            o.status !== "Delivered" &&
+            o.status !== "Cancelled",
+          );
           if (!isLate) return false;
         }
         if (activePreset === "emergency") {
@@ -1176,7 +2016,10 @@ export default function SalesOrders() {
         }
 
         // Status filter (OR logic within statuses)
-        if (selectedStatuses.length > 0 && !selectedStatuses.includes(o.status)) {
+        if (
+          selectedStatuses.length > 0 &&
+          !selectedStatuses.includes(o.status)
+        ) {
           return false;
         }
 
@@ -1188,7 +2031,8 @@ export default function SalesOrders() {
         // Payment filter (OR logic within payments)
         if (selectedPayments.length > 0) {
           const { statusText } = getOrderPaymentInfo(o);
-          const normalizedPayment = statusText === "Partial Paid" ? "Partial" : statusText;
+          const normalizedPayment =
+            statusText === "Partial Paid" ? "Partial" : statusText;
           if (!selectedPayments.includes(normalizedPayment)) return false;
         }
 
@@ -1208,13 +2052,20 @@ export default function SalesOrders() {
         }
 
         if (searchTarget === "orderNo") {
-          return (o.orderNo || "").toLowerCase().includes(q) || (o.id || "").toLowerCase().includes(q);
+          return (
+            (o.orderNo || "").toLowerCase().includes(q) ||
+            (o.id || "").toLowerCase().includes(q)
+          );
         }
 
         if (searchTarget === "product") {
-          return Array.isArray(o.lines) && o.lines.some((l: any) =>
-            (l.name || "").toLowerCase().includes(q) ||
-            (l.sku || "").toLowerCase().includes(q)
+          return (
+            Array.isArray(o.lines) &&
+            o.lines.some(
+              (l: any) =>
+                (l.name || "").toLowerCase().includes(q) ||
+                (l.sku || "").toLowerCase().includes(q),
+            )
           );
         }
 
@@ -1230,10 +2081,12 @@ export default function SalesOrders() {
           (o.createdBy || "").toLowerCase().includes(q) ||
           (o.paymentMethod || "").toLowerCase().includes(q) ||
           (o.paymentMode || "").toLowerCase().includes(q) ||
-          (Array.isArray(o.lines) && o.lines.some((l: any) =>
-            (l.name || "").toLowerCase().includes(q) ||
-            (l.sku || "").toLowerCase().includes(q)
-          ))
+          (Array.isArray(o.lines) &&
+            o.lines.some(
+              (l: any) =>
+                (l.name || "").toLowerCase().includes(q) ||
+                (l.sku || "").toLowerCase().includes(q),
+            ))
         );
       })
       .sort((a, b) => b.createdAt - a.createdAt);
@@ -1250,12 +2103,13 @@ export default function SalesOrders() {
   const { statTotalOrders, statRevenue, statProfit } = useMemo(() => {
     const totalOrders = rows.length;
     const nonCancelled = rows.filter((o) => o.status !== "Cancelled");
-    const eligibleOrders = statsMode === "paid"
-      ? nonCancelled.filter((o) => {
-          const { statusText } = getOrderPaymentInfo(o);
-          return statusText === "Paid";
-        })
-      : nonCancelled;
+    const eligibleOrders =
+      statsMode === "paid"
+        ? nonCancelled.filter((o) => {
+            const { statusText } = getOrderPaymentInfo(o);
+            return statusText === "Paid";
+          })
+        : nonCancelled;
     const revenue = eligibleOrders.reduce((sum, o) => sum + o.total, 0);
     const profit = eligibleOrders.reduce((sum, o) => sum + o.profit, 0);
     return {
@@ -1272,7 +2126,9 @@ export default function SalesOrders() {
     const newStatus = statusText === "Paid" ? "Unpaid" : "Paid";
     try {
       await saveOrderPayment(o.id, newAmount);
-      toast.success(`Order ${o.orderNo} payment status updated to ${newStatus}`);
+      toast.success(
+        `Order ${o.orderNo} payment status updated to ${newStatus}`,
+      );
     } catch (err: any) {
       console.error("Error updating payment status:", err);
       toast.error(`Error updating payment status: ${err.message || err}`);
@@ -1290,15 +2146,33 @@ export default function SalesOrders() {
   };
 
   const handleDeleteOrder = async (order: SalesOrder) => {
-    if (!window.confirm(`Delete order "${order.orderNo}"? This item can be restored from the Recycle Bin.`)) return;
-    await deleteToBin("sales_order", order.id, order.orderNo, order, "salesOrders");
+    if (
+      !window.confirm(
+        `Delete order "${order.orderNo}"? This item can be restored from the Recycle Bin.`,
+      )
+    )
+      return;
+    await deleteToBin(
+      "sales_order",
+      order.id,
+      order.orderNo,
+      order,
+      "salesOrders",
+    );
     toast.success("Order moved to Recycle Bin");
   };
 
   return (
     <div>
-      <PageHeader title="Sales Orders" subtitle="Unified orders from app, phone & WhatsApp."
-        actions={<Button onClick={() => navigate("/new-order")}><Plus className="h-4 w-4" /> Manual Order</Button>} />
+      <PageHeader
+        title="Sales Orders"
+        subtitle="Unified orders from app, phone & WhatsApp."
+        actions={
+          <Button onClick={() => navigate("/new-order")}>
+            <Plus className="h-4 w-4" /> Manual Order
+          </Button>
+        }
+      />
 
       {/* Date Filter & Stats Dashboard */}
       <div className="mt-4 space-y-4 animate-in fade-in duration-300">
@@ -1325,18 +2199,29 @@ export default function SalesOrders() {
               </div>
 
               <div className="flex rounded-lg bg-slate-200/60 p-0.5 dark:bg-slate-900/60">
-                {(["all", "today", "week", "month", "custom"] as const).map((mode) => (
-                  <button
-                    key={mode}
-                    onClick={() => setDateFilter(mode)}
-                    className={`rounded-md px-3 py-1 text-xs font-medium transition ${dateFilter === mode
-                      ? "bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-white"
-                      : "text-slate-500 hover:text-slate-900 dark:hover:text-white"
+                {(["all", "today", "week", "month", "custom"] as const).map(
+                  (mode) => (
+                    <button
+                      key={mode}
+                      onClick={() => setDateFilter(mode)}
+                      className={`rounded-md px-3 py-1 text-xs font-medium transition ${
+                        dateFilter === mode
+                          ? "bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-white"
+                          : "text-slate-500 hover:text-slate-900 dark:hover:text-white"
                       }`}
-                  >
-                    {mode === "all" ? "All Time" : mode === "today" ? "Today" : mode === "week" ? "Last Week" : mode === "month" ? "Last Month" : "Custom Range"}
-                  </button>
-                ))}
+                    >
+                      {mode === "all"
+                        ? "All Time"
+                        : mode === "today"
+                          ? "Today"
+                          : mode === "week"
+                            ? "Last Week"
+                            : mode === "month"
+                              ? "Last Month"
+                              : "Custom Range"}
+                    </button>
+                  ),
+                )}
               </div>
 
               {dateFilter === "custom" && (
@@ -1359,29 +2244,35 @@ export default function SalesOrders() {
 
               {dateBasis !== "placed" && dateFilter !== "all" && (
                 <span className="text-[11px] font-medium text-blue-600 bg-blue-50 dark:bg-blue-950/60 px-2 py-0.5 rounded border border-blue-200/60">
-                  {dateBasis === "delivered" ? "Filtering by deliveredAt timestamp" : "Filtering by expected delivery SLA"}
+                  {dateBasis === "delivered"
+                    ? "Filtering by deliveredAt timestamp"
+                    : "Filtering by expected delivery SLA"}
                 </span>
               )}
             </div>
 
             <div className="flex items-center gap-2">
-              <span className="text-xs font-semibold uppercase tracking-wider text-slate-400 mr-2">Revenue Calc:</span>
+              <span className="text-xs font-semibold uppercase tracking-wider text-slate-400 mr-2">
+                Revenue Calc:
+              </span>
               <div className="flex rounded-lg bg-slate-200/60 p-0.5 dark:bg-slate-900/60">
                 <button
                   onClick={() => setStatsMode("paid")}
-                  className={`rounded-md px-3 py-1 text-xs font-medium transition ${statsMode === "paid"
-                    ? "bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-white"
-                    : "text-slate-500 hover:text-slate-900 dark:hover:text-white"
-                    }`}
+                  className={`rounded-md px-3 py-1 text-xs font-medium transition ${
+                    statsMode === "paid"
+                      ? "bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-white"
+                      : "text-slate-500 hover:text-slate-900 dark:hover:text-white"
+                  }`}
                 >
                   Paid Only
                 </button>
                 <button
                   onClick={() => setStatsMode("all")}
-                  className={`rounded-md px-3 py-1 text-xs font-medium transition ${statsMode === "all"
-                    ? "bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-white"
-                    : "text-slate-500 hover:text-slate-900 dark:hover:text-white"
-                    }`}
+                  className={`rounded-md px-3 py-1 text-xs font-medium transition ${
+                    statsMode === "all"
+                      ? "bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-white"
+                      : "text-slate-500 hover:text-slate-900 dark:hover:text-white"
+                  }`}
                 >
                   All Payments
                 </button>
@@ -1393,20 +2284,33 @@ export default function SalesOrders() {
 
           {/* Amount Filter Row */}
           <div className="flex flex-wrap items-center gap-2">
-            <span className="text-xs font-semibold uppercase tracking-wider text-slate-400 mr-2">Filter Amount:</span>
+            <span className="text-xs font-semibold uppercase tracking-wider text-slate-400 mr-2">
+              Filter Amount:
+            </span>
             <div className="flex rounded-lg bg-slate-200/60 p-0.5 dark:bg-slate-900/60">
-              {(["all", "under5k", "5k-20k", "over20k", "custom"] as const).map((mode) => (
-                <button
-                  key={mode}
-                  onClick={() => setAmountFilter(mode)}
-                  className={`rounded-md px-3 py-1 text-xs font-medium transition ${amountFilter === mode
-                    ? "bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-white"
-                    : "text-slate-500 hover:text-slate-900 dark:hover:text-white"
+              {(["all", "under5k", "5k-20k", "over20k", "custom"] as const).map(
+                (mode) => (
+                  <button
+                    key={mode}
+                    onClick={() => setAmountFilter(mode)}
+                    className={`rounded-md px-3 py-1 text-xs font-medium transition ${
+                      amountFilter === mode
+                        ? "bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-white"
+                        : "text-slate-500 hover:text-slate-900 dark:hover:text-white"
                     }`}
-                >
-                  {mode === "all" ? "All Amounts" : mode === "under5k" ? "Under ₹5,000" : mode === "5k-20k" ? "₹5,000 - ₹20,000" : mode === "over20k" ? "Over ₹20,000" : "Custom Range"}
-                </button>
-              ))}
+                  >
+                    {mode === "all"
+                      ? "All Amounts"
+                      : mode === "under5k"
+                        ? "Under ₹5,000"
+                        : mode === "5k-20k"
+                          ? "₹5,000 - ₹20,000"
+                          : mode === "over20k"
+                            ? "Over ₹20,000"
+                            : "Custom Range"}
+                  </button>
+                ),
+              )}
             </div>
 
             {amountFilter === "custom" && (
@@ -1437,7 +2341,9 @@ export default function SalesOrders() {
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
           <Card className="p-4 flex justify-between items-start">
             <div>
-              <p className="text-xs font-semibold uppercase tracking-wider text-slate-400">Total Orders</p>
+              <p className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                Total Orders
+              </p>
               <h3 className="text-2xl font-bold text-slate-900 dark:text-white mt-1 tabular-nums">
                 {statTotalOrders}
               </h3>
@@ -1449,12 +2355,16 @@ export default function SalesOrders() {
 
           <Card className="p-4 flex justify-between items-start">
             <div>
-              <p className="text-xs font-semibold uppercase tracking-wider text-slate-400">Revenue</p>
+              <p className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                Revenue
+              </p>
               <h3 className="text-2xl font-bold text-slate-900 dark:text-white mt-1 tabular-nums">
                 {inr(statRevenue)}
               </h3>
               <p className="text-[10px] text-slate-400 dark:text-slate-500 mt-0.5">
-                {statsMode === "paid" ? "paid only" : "all payments (excl. cancelled)"}
+                {statsMode === "paid"
+                  ? "paid only"
+                  : "all payments (excl. cancelled)"}
               </p>
             </div>
             <div className="rounded-lg bg-indigo-50 p-2 text-indigo-500 dark:bg-indigo-950/50 dark:text-indigo-400">
@@ -1464,12 +2374,16 @@ export default function SalesOrders() {
 
           <Card className="p-4 flex justify-between items-start">
             <div>
-              <p className="text-xs font-semibold uppercase tracking-wider text-slate-400">Profit</p>
+              <p className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                Profit
+              </p>
               <h3 className="text-2xl font-bold text-slate-900 dark:text-white mt-1 tabular-nums">
                 {inr(statProfit)}
               </h3>
               <p className="text-[10px] text-slate-400 dark:text-slate-500 mt-0.5">
-                {statsMode === "paid" ? "paid only" : "all payments (excl. cancelled)"}
+                {statsMode === "paid"
+                  ? "paid only"
+                  : "all payments (excl. cancelled)"}
               </p>
             </div>
             <div className="rounded-lg bg-emerald-50 p-2 text-emerald-500 dark:bg-emerald-950/50 dark:text-emerald-400">
@@ -1613,7 +2527,11 @@ export default function SalesOrders() {
           );
         })}
 
-        <Select value={channel} onChange={(e) => setChannel(e.target.value)} className="ml-auto w-auto">
+        <Select
+          value={channel}
+          onChange={(e) => setChannel(e.target.value)}
+          className="ml-auto w-auto"
+        >
           <option value="all">All channels</option>
           <option value="app">App</option>
           <option value="phone">Phone</option>
@@ -1635,15 +2553,23 @@ export default function SalesOrders() {
               <span className="font-medium text-indigo-600 dark:text-indigo-400">
                 {selectedStatuses.join(" OR ")}
               </span>
-              <button onClick={() => setSelectedStatuses([])} className="ml-1 text-slate-400 hover:text-slate-600">
+              <button
+                onClick={() => setSelectedStatuses([])}
+                className="ml-1 text-slate-400 hover:text-slate-600"
+              >
                 <X className="h-3 w-3" />
               </button>
             </span>
           )}
 
-          {selectedStatuses.length > 0 && (selectedPayments.length > 0 || dateFilter !== "all" || searchQuery.trim() !== "") && (
-            <span className="text-[10px] font-bold text-slate-400 uppercase">AND</span>
-          )}
+          {selectedStatuses.length > 0 &&
+            (selectedPayments.length > 0 ||
+              dateFilter !== "all" ||
+              searchQuery.trim() !== "") && (
+              <span className="text-[10px] font-bold text-slate-400 uppercase">
+                AND
+              </span>
+            )}
 
           {selectedPayments.length > 0 && (
             <span className="inline-flex items-center gap-1 rounded-md bg-white px-2 py-1 shadow-sm border border-slate-200 dark:bg-slate-900 dark:border-slate-700">
@@ -1651,43 +2577,77 @@ export default function SalesOrders() {
               <span className="font-medium text-emerald-600 dark:text-emerald-400">
                 {selectedPayments.join(" OR ")}
               </span>
-              <button onClick={() => setSelectedPayments([])} className="ml-1 text-slate-400 hover:text-slate-600">
+              <button
+                onClick={() => setSelectedPayments([])}
+                className="ml-1 text-slate-400 hover:text-slate-600"
+              >
                 <X className="h-3 w-3" />
               </button>
             </span>
           )}
 
-          {selectedPayments.length > 0 && (dateFilter !== "all" || searchQuery.trim() !== "") && (
-            <span className="text-[10px] font-bold text-slate-400 uppercase">AND</span>
-          )}
+          {selectedPayments.length > 0 &&
+            (dateFilter !== "all" || searchQuery.trim() !== "") && (
+              <span className="text-[10px] font-bold text-slate-400 uppercase">
+                AND
+              </span>
+            )}
 
           {dateFilter !== "all" && (
             <span className="inline-flex items-center gap-1 rounded-md bg-white px-2 py-1 shadow-sm border border-slate-200 dark:bg-slate-900 dark:border-slate-700">
               <span className="text-slate-400 font-semibold">
-                {dateBasis === "placed" ? "Placed Date" : dateBasis === "delivered" ? "Delivery Date" : "Expected Date"}:
+                {dateBasis === "placed"
+                  ? "Placed Date"
+                  : dateBasis === "delivered"
+                    ? "Delivery Date"
+                    : "Expected Date"}
+                :
               </span>
               <span className="font-medium text-blue-600 dark:text-blue-400">
-                {dateFilter === "today" ? "Today" : dateFilter === "week" ? "Last Week" : dateFilter === "month" ? "Last Month" : `${customStart} to ${customEnd}`}
+                {dateFilter === "today"
+                  ? "Today"
+                  : dateFilter === "week"
+                    ? "Last Week"
+                    : dateFilter === "month"
+                      ? "Last Month"
+                      : `${customStart} to ${customEnd}`}
               </span>
-              <button onClick={() => setDateFilter("all")} className="ml-1 text-slate-400 hover:text-slate-600">
+              <button
+                onClick={() => setDateFilter("all")}
+                className="ml-1 text-slate-400 hover:text-slate-600"
+              >
                 <X className="h-3 w-3" />
               </button>
             </span>
           )}
 
           {dateFilter !== "all" && searchQuery.trim() !== "" && (
-            <span className="text-[10px] font-bold text-slate-400 uppercase">AND</span>
+            <span className="text-[10px] font-bold text-slate-400 uppercase">
+              AND
+            </span>
           )}
 
           {searchQuery.trim() !== "" && (
             <span className="inline-flex items-center gap-1 rounded-md bg-white px-2 py-1 shadow-sm border border-slate-200 dark:bg-slate-900 dark:border-slate-700">
               <span className="text-slate-400 font-semibold">
-                {searchTarget === "salon" ? "Salon:" : searchTarget === "orderNo" ? "Order #:" : searchTarget === "product" ? "Product:" : "Search:"}
+                {searchTarget === "salon"
+                  ? "Salon:"
+                  : searchTarget === "orderNo"
+                    ? "Order #:"
+                    : searchTarget === "product"
+                      ? "Product:"
+                      : "Search:"}
               </span>
               <span className="font-medium text-slate-800 dark:text-slate-200">
                 "{searchQuery}"
               </span>
-              <button onClick={() => { setSearchQuery(""); setSearchTarget("all"); }} className="ml-1 text-slate-400 hover:text-slate-600">
+              <button
+                onClick={() => {
+                  setSearchQuery("");
+                  setSearchTarget("all");
+                }}
+                className="ml-1 text-slate-400 hover:text-slate-600"
+              >
                 <X className="h-3 w-3" />
               </button>
             </span>
@@ -1697,9 +2657,18 @@ export default function SalesOrders() {
             <span className="inline-flex items-center gap-1 rounded-md bg-white px-2 py-1 shadow-sm border border-slate-200 dark:bg-slate-900 dark:border-slate-700">
               <span className="text-slate-400 font-semibold">Preset:</span>
               <span className="font-medium text-amber-600">
-                {activePreset === "toDeliver" ? "To Deliver" : activePreset === "lateSLA" ? "Late SLA" : activePreset === "deliveredUnpaid" ? "Delivered & Unpaid" : "Emergency SLA"}
+                {activePreset === "toDeliver"
+                  ? "To Deliver"
+                  : activePreset === "lateSLA"
+                    ? "Late SLA"
+                    : activePreset === "deliveredUnpaid"
+                      ? "Delivered & Unpaid"
+                      : "Emergency SLA"}
               </span>
-              <button onClick={() => setActivePreset(null)} className="ml-1 text-slate-400 hover:text-slate-600">
+              <button
+                onClick={() => setActivePreset(null)}
+                className="ml-1 text-slate-400 hover:text-slate-600"
+              >
                 <X className="h-3 w-3" />
               </button>
             </span>
@@ -1715,7 +2684,10 @@ export default function SalesOrders() {
       )}
 
       {/* Sticky Omnibox Search Bar Container */}
-      <div className="sticky top-[56px] z-10 bg-white/95 py-3 dark:bg-slate-900/95 backdrop-blur border-b border-slate-200/50 dark:border-slate-800/50 mb-4 mt-2 -mx-4 px-4" ref={searchContainerRef}>
+      <div
+        className="sticky top-[56px] z-10 bg-white/95 py-3 dark:bg-slate-900/95 backdrop-blur border-b border-slate-200/50 dark:border-slate-800/50 mb-4 mt-2 -mx-4 px-4"
+        ref={searchContainerRef}
+      >
         <div className="relative w-full max-w-xl">
           <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
           <Input
@@ -1763,12 +2735,15 @@ export default function SalesOrders() {
                   setShowSearchDropdown(false);
                 }}
                 className={`w-full px-3 py-2 text-left flex items-center justify-between hover:bg-slate-50 dark:hover:bg-slate-700/50 ${
-                  searchTarget === "all" ? "bg-slate-50 font-semibold text-blue-600 dark:bg-slate-700/50" : "text-slate-700 dark:text-slate-200"
+                  searchTarget === "all"
+                    ? "bg-slate-50 font-semibold text-blue-600 dark:bg-slate-700/50"
+                    : "text-slate-700 dark:text-slate-200"
                 }`}
               >
                 <span className="flex items-center gap-2">
                   <Search className="h-3.5 w-3.5 text-slate-400" />
-                  Search <strong>All Fields</strong> for <span className="text-blue-600 italic">"{searchQuery}"</span>
+                  Search <strong>All Fields</strong> for{" "}
+                  <span className="text-blue-600 italic">"{searchQuery}"</span>
                 </span>
                 <span className="text-[10px] text-slate-400">General</span>
               </button>
@@ -1779,12 +2754,15 @@ export default function SalesOrders() {
                   setShowSearchDropdown(false);
                 }}
                 className={`w-full px-3 py-2 text-left flex items-center justify-between hover:bg-slate-50 dark:hover:bg-slate-700/50 ${
-                  searchTarget === "salon" ? "bg-slate-50 font-semibold text-blue-600 dark:bg-slate-700/50" : "text-slate-700 dark:text-slate-200"
+                  searchTarget === "salon"
+                    ? "bg-slate-50 font-semibold text-blue-600 dark:bg-slate-700/50"
+                    : "text-slate-700 dark:text-slate-200"
                 }`}
               >
                 <span className="flex items-center gap-2">
                   <Search className="h-3.5 w-3.5 text-indigo-500" />
-                  Search <strong>Salon / Customer</strong> for <span className="text-blue-600 italic">"{searchQuery}"</span>
+                  Search <strong>Salon / Customer</strong> for{" "}
+                  <span className="text-blue-600 italic">"{searchQuery}"</span>
                 </span>
                 <span className="text-[10px] text-slate-400">Customer</span>
               </button>
@@ -1795,12 +2773,15 @@ export default function SalesOrders() {
                   setShowSearchDropdown(false);
                 }}
                 className={`w-full px-3 py-2 text-left flex items-center justify-between hover:bg-slate-50 dark:hover:bg-slate-700/50 ${
-                  searchTarget === "orderNo" ? "bg-slate-50 font-semibold text-blue-600 dark:bg-slate-700/50" : "text-slate-700 dark:text-slate-200"
+                  searchTarget === "orderNo"
+                    ? "bg-slate-50 font-semibold text-blue-600 dark:bg-slate-700/50"
+                    : "text-slate-700 dark:text-slate-200"
                 }`}
               >
                 <span className="flex items-center gap-2">
                   <Search className="h-3.5 w-3.5 text-emerald-500" />
-                  Search <strong>Order Number #</strong> for <span className="text-blue-600 italic">"{searchQuery}"</span>
+                  Search <strong>Order Number #</strong> for{" "}
+                  <span className="text-blue-600 italic">"{searchQuery}"</span>
                 </span>
                 <span className="text-[10px] text-slate-400">Order ID</span>
               </button>
@@ -1811,12 +2792,15 @@ export default function SalesOrders() {
                   setShowSearchDropdown(false);
                 }}
                 className={`w-full px-3 py-2 text-left flex items-center justify-between hover:bg-slate-50 dark:hover:bg-slate-700/50 ${
-                  searchTarget === "product" ? "bg-slate-50 font-semibold text-blue-600 dark:bg-slate-700/50" : "text-slate-700 dark:text-slate-200"
+                  searchTarget === "product"
+                    ? "bg-slate-50 font-semibold text-blue-600 dark:bg-slate-700/50"
+                    : "text-slate-700 dark:text-slate-200"
                 }`}
               >
                 <span className="flex items-center gap-2">
                   <PackagePlus className="h-3.5 w-3.5 text-amber-500" />
-                  Search <strong>Products in Order</strong> for <span className="text-blue-600 italic">"{searchQuery}"</span>
+                  Search <strong>Products in Order</strong> for{" "}
+                  <span className="text-blue-600 italic">"{searchQuery}"</span>
                 </span>
                 <span className="text-[10px] text-slate-400">Line Items</span>
               </button>
@@ -1824,11 +2808,21 @@ export default function SalesOrders() {
               {/* Smart Omnibox Actions for Delivery, Dates, and Statuses */}
               {(() => {
                 const qLower = searchQuery.trim().toLowerCase();
-                const matchedStatus = STATUSES.find((s) => s.toLowerCase().includes(qLower));
-                const isDeliveryQuery = qLower.includes("deliv") || qLower.includes("date") || qLower.includes("sla") || qLower.includes("eta");
-                const isPaymentQuery = qLower.includes("pay") || qLower.includes("paid") || qLower.includes("unpaid");
+                const matchedStatus = STATUSES.find((s) =>
+                  s.toLowerCase().includes(qLower),
+                );
+                const isDeliveryQuery =
+                  qLower.includes("deliv") ||
+                  qLower.includes("date") ||
+                  qLower.includes("sla") ||
+                  qLower.includes("eta");
+                const isPaymentQuery =
+                  qLower.includes("pay") ||
+                  qLower.includes("paid") ||
+                  qLower.includes("unpaid");
 
-                if (!matchedStatus && !isDeliveryQuery && !isPaymentQuery) return null;
+                if (!matchedStatus && !isDeliveryQuery && !isPaymentQuery)
+                  return null;
 
                 return (
                   <div className="border-t border-slate-100 dark:border-slate-700 mt-1 pt-1 space-y-0.5">
@@ -1867,7 +2861,8 @@ export default function SalesOrders() {
                         >
                           <span className="flex items-center gap-2">
                             <Calendar className="h-3.5 w-3.5" />
-                            Filter by: <strong>Expected Delivery Date (ETA)</strong>
+                            Filter by:{" "}
+                            <strong>Expected Delivery Date (ETA)</strong>
                           </span>
                           <span className="text-[10px] bg-blue-50 text-blue-700 dark:bg-blue-950 px-1.5 py-0.5 rounded">
                             Date Basis
@@ -1884,7 +2879,8 @@ export default function SalesOrders() {
                         >
                           <span className="flex items-center gap-2">
                             <Truck className="h-3.5 w-3.5" />
-                            Preset: <strong>To Deliver (Packed/Dispatched)</strong>
+                            Preset:{" "}
+                            <strong>To Deliver (Packed/Dispatched)</strong>
                           </span>
                           <span className="text-[10px] bg-indigo-50 text-indigo-700 dark:bg-indigo-950 px-1.5 py-0.5 rounded">
                             Preset
@@ -1932,7 +2928,11 @@ export default function SalesOrders() {
                     {isPaymentQuery && (
                       <>
                         {["Unpaid", "Paid", "Partial"].map((p) => {
-                          if (!p.toLowerCase().includes(qLower) && !qLower.includes("pay")) return null;
+                          if (
+                            !p.toLowerCase().includes(qLower) &&
+                            !qLower.includes("pay")
+                          )
+                            return null;
                           return (
                             <button
                               key={p}
@@ -1965,7 +2965,13 @@ export default function SalesOrders() {
 
       <div className="space-y-3">
         {rows.map((o) => {
-          const { billAmount, amountPaid, balanceAmount, statusText, statusColor } = getOrderPaymentInfo(o);
+          const {
+            billAmount,
+            amountPaid,
+            balanceAmount,
+            statusText,
+            statusColor,
+          } = getOrderPaymentInfo(o);
           return (
             <div key={o.id}>
               <Card className="p-4">
@@ -1982,14 +2988,20 @@ export default function SalesOrders() {
                     <div className="text-xs text-slate-400 space-y-0.5 mt-1">
                       <div>Pl: {fmtDateTime(o.createdAt)}</div>
                       {o.deliveredAt ? (
-                        <div className="text-emerald-600 dark:text-emerald-400 font-medium flex items-center gap-1" title="Delivered Date">
+                        <div
+                          className="text-emerald-600 dark:text-emerald-400 font-medium flex items-center gap-1"
+                          title="Delivered Date"
+                        >
                           <Truck className="h-3 w-3 shrink-0" />
                           <span>Del: {fmtDate(o.deliveredAt)}</span>
                         </div>
                       ) : o.expectedDelivery ? (
                         <div
                           className={`font-medium flex items-center gap-1 ${
-                            Date.now() > o.expectedDelivery && o.status !== "Delivered" && o.status !== "Cancelled" && o.status !== "Returned"
+                            Date.now() > o.expectedDelivery &&
+                            o.status !== "Delivered" &&
+                            o.status !== "Cancelled" &&
+                            o.status !== "Returned"
                               ? "text-rose-600 dark:text-rose-400 font-semibold"
                               : "text-blue-600 dark:text-blue-400"
                           }`}
@@ -1999,11 +3011,15 @@ export default function SalesOrders() {
                           <span>Exp: {fmtDate(o.expectedDelivery)}</span>
                         </div>
                       ) : null}
-                      {o.updatedAt && Math.abs(o.updatedAt - o.createdAt) > 60000 && (
-                        <div className="text-indigo-600 dark:text-indigo-400 font-medium" title="Last Updated">
-                          Up: {fmtDateTime(o.updatedAt)}
-                        </div>
-                      )}
+                      {o.updatedAt &&
+                        Math.abs(o.updatedAt - o.createdAt) > 60000 && (
+                          <div
+                            className="text-indigo-600 dark:text-indigo-400 font-medium"
+                            title="Last Updated"
+                          >
+                            Up: {fmtDateTime(o.updatedAt)}
+                          </div>
+                        )}
                     </div>
                   </div>
                   <div className="min-w-0 flex-1">
@@ -2011,10 +3027,19 @@ export default function SalesOrders() {
                       {(() => {
                         const salonName = o.resolvedSalonName || o.salonName;
                         const custName = o.customerName;
-                        if (salonName && salonName !== "-" && custName && custName !== "-" && custName !== salonName) {
+                        if (
+                          salonName &&
+                          salonName !== "-" &&
+                          custName &&
+                          custName !== "-" &&
+                          custName !== salonName
+                        ) {
                           return (
                             <span>
-                              {salonName} <span className="text-xs text-slate-400 font-normal">({custName})</span>
+                              {salonName}{" "}
+                              <span className="text-xs text-slate-400 font-normal">
+                                ({custName})
+                              </span>
                             </span>
                           );
                         }
@@ -2028,7 +3053,11 @@ export default function SalesOrders() {
                       <button
                         onClick={(e) => handlePaymentToggle(e, o)}
                         className="hover:scale-105 active:scale-95 transition cursor-pointer"
-                        title={statusText === "Paid" ? "Click to mark as Unpaid" : "Click to mark as Paid"}
+                        title={
+                          statusText === "Paid"
+                            ? "Click to mark as Unpaid"
+                            : "Click to mark as Paid"
+                        }
                       >
                         <Badge color={statusColor}>{statusText}</Badge>
                       </button>
@@ -2111,7 +3140,9 @@ export default function SalesOrders() {
                         <>
                           <span>·</span>
                           <span className="font-semibold text-slate-600 dark:text-slate-300">
-                            {String(o.paymentMethod || o.paymentMode).toUpperCase()}
+                            {String(
+                              o.paymentMethod || o.paymentMode,
+                            ).toUpperCase()}
                           </span>
                         </>
                       )}
@@ -2119,34 +3150,105 @@ export default function SalesOrders() {
                         <>
                           <span>·</span>
                           <span className="text-slate-500">
-                            Exec: <span className="font-semibold text-indigo-600 dark:text-indigo-400">{o.salesExecutive || o.createdBy}</span>
+                            Exec:{" "}
+                            <span className="font-semibold text-indigo-600 dark:text-indigo-400">
+                              {o.salesExecutive || o.createdBy}
+                            </span>
                           </span>
                         </>
                       )}
                     </div>
                   </div>
                   <div className="text-right flex flex-col justify-center items-end text-xs">
-                    <div>Bill: <span className="font-semibold tabular-nums text-slate-900 dark:text-white">{inr(billAmount)}</span></div>
-                    <div>Paid: <span className="font-semibold tabular-nums text-slate-700 dark:text-slate-200">{inr(amountPaid)}</span></div>
-                    <div>Bal: <span className="font-semibold tabular-nums text-rose-600 dark:text-rose-400">{inr(balanceAmount)}</span></div>
-                    <div className="text-[10px] text-emerald-600">Profit: +{inr(o.profit)} {o.subtotal > 0 && `(${((o.profit / o.subtotal) * 100).toFixed(1)}%)`}</div>
+                    <div>
+                      Bill:{" "}
+                      <span className="font-semibold tabular-nums text-slate-900 dark:text-white">
+                        {inr(billAmount)}
+                      </span>
+                    </div>
+                    <div>
+                      Paid:{" "}
+                      <span className="font-semibold tabular-nums text-slate-700 dark:text-slate-200">
+                        {inr(amountPaid)}
+                      </span>
+                    </div>
+                    <div>
+                      Bal:{" "}
+                      <span className="font-semibold tabular-nums text-rose-600 dark:text-rose-400">
+                        {inr(balanceAmount)}
+                      </span>
+                    </div>
+                    <div className="text-[10px] text-emerald-600">
+                      Profit: +{inr(o.profit)}{" "}
+                      {o.subtotal > 0 &&
+                        `(${((o.profit / o.subtotal) * 100).toFixed(1)}%)`}
+                    </div>
                   </div>
-                  <Select value={o.status} onChange={(e) => changeStatus(o, e.target.value as SalesStatus)} className="w-auto cursor-pointer" onClick={(e) => e.stopPropagation()}>
-                    {STATUSES.map((s) => <option key={s} value={s}>{s}</option>)}
+                  <Select
+                    value={o.status}
+                    onChange={(e) =>
+                      changeStatus(o, e.target.value as SalesStatus)
+                    }
+                    className="w-auto cursor-pointer"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    {STATUSES.map((s) => (
+                      <option key={s} value={s}>
+                        {s}
+                      </option>
+                    ))}
                   </Select>
-                  <Button variant="secondary" onClick={(e) => { e.stopPropagation(); navigate(`/orders/${o.id}`); }}><Eye className="h-4 w-4" /> Details</Button>
                   <Button
                     variant="secondary"
-                    onClick={(e) => { e.stopPropagation(); setDeliveryModalOrder(o); }}
-                    title={o.expectedDelivery || o.deliveredAt ? "Edit Delivery Date" : "Add Delivery Date"}
-                    className={o.expectedDelivery || o.deliveredAt ? "text-blue-700 dark:text-blue-300 border-blue-200 dark:border-blue-800" : ""}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      navigate(`/orders/${o.id}`);
+                    }}
+                  >
+                    <Eye className="h-4 w-4" /> Details
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setDeliveryModalOrder(o);
+                    }}
+                    title={
+                      o.expectedDelivery || o.deliveredAt
+                        ? "Edit Delivery Date"
+                        : "Add Delivery Date"
+                    }
+                    className={
+                      o.expectedDelivery || o.deliveredAt
+                        ? "text-blue-700 dark:text-blue-300 border-blue-200 dark:border-blue-800"
+                        : ""
+                    }
                   >
                     <Calendar className="h-4 w-4" /> Delivery
                   </Button>
-                  <Button variant="secondary" onClick={(e) => { e.stopPropagation(); setNotify(o); }}><Bell className="h-4 w-4" /> Notify</Button>
-                  <Button variant="secondary" onClick={(e) => { e.stopPropagation(); setInvoice(o); }}><FileText className="h-4 w-4" /> Invoice</Button>
+                  <Button
+                    variant="secondary"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setNotify(o);
+                    }}
+                  >
+                    <Bell className="h-4 w-4" /> Notify
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setInvoice(o);
+                    }}
+                  >
+                    <FileText className="h-4 w-4" /> Invoice
+                  </Button>
                   <button
-                    onClick={(e) => { e.stopPropagation(); handleDeleteOrder(o); }}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleDeleteOrder(o);
+                    }}
                     className="rounded-lg p-2 text-slate-400 hover:bg-rose-50 hover:text-rose-500 dark:hover:bg-rose-950 dark:hover:text-rose-400 transition"
                     title="Delete Order"
                   >
@@ -2157,20 +3259,39 @@ export default function SalesOrders() {
             </div>
           );
         })}
-        {!rows.length && <p className="py-10 text-center text-sm text-slate-400">No orders match these filters.</p>}
+        {!rows.length && (
+          <p className="py-10 text-center text-sm text-slate-400">
+            No orders match these filters.
+          </p>
+        )}
       </div>
 
-      <InvoiceModal order={invoice} onClose={() => setInvoice(null)} />
+      <InvoiceModal
+        order={invoice}
+        onClose={() => setInvoice(null)}
+        allOrders={orders}
+      />
       <NotifyModal order={notify} onClose={() => setNotify(null)} />
-      <DeliveryDateModal order={deliveryModalOrder} onClose={() => setDeliveryModalOrder(null)} />
+      <DeliveryDateModal
+        order={deliveryModalOrder}
+        onClose={() => setDeliveryModalOrder(null)}
+      />
     </div>
   );
 }
 
 // ---- #4 / #5 customer notifications (payment reminder + delivery update) ----
-function NotifyModal({ order, onClose }: { order: SalesOrder | null; onClose: () => void }) {
+function NotifyModal({
+  order,
+  onClose,
+}: {
+  order: SalesOrder | null;
+  onClose: () => void;
+}) {
   const settings = useUIStore((s) => s.settings);
-  const salonPhone = useDataStore((s) => (order ? s.salons.find((x) => x.id === order.salonId)?.phone : undefined));
+  const salonPhone = useDataStore((s) =>
+    order ? s.salons.find((x) => x.id === order.salonId)?.phone : undefined,
+  );
   const [tab, setTab] = useState<"payment" | "delivery">("payment");
   const [eta, setEta] = useState("");
   const [text, setText] = useState("");
@@ -2178,7 +3299,11 @@ function NotifyModal({ order, onClose }: { order: SalesOrder | null; onClose: ()
   useEffect(() => {
     if (!order) return;
     setTab(order.paymentStatus !== "Paid" ? "payment" : "delivery");
-    setEta(order.expectedDelivery ? new Date(order.expectedDelivery).toISOString().slice(0, 10) : "");
+    setEta(
+      order.expectedDelivery
+        ? new Date(order.expectedDelivery).toISOString().slice(0, 10)
+        : "",
+    );
   }, [order]);
 
   // Rebuild the draft whenever the order, tab, or ETA changes.
@@ -2187,7 +3312,12 @@ function NotifyModal({ order, onClose }: { order: SalesOrder | null; onClose: ()
     if (tab === "payment") {
       setText(paymentReminderDraft(order, settings));
     } else {
-      const withEta: SalesOrder = { ...order, expectedDelivery: eta ? new Date(eta).getTime() : order.expectedDelivery };
+      const withEta: SalesOrder = {
+        ...order,
+        expectedDelivery: eta
+          ? new Date(eta).getTime()
+          : order.expectedDelivery,
+      };
       setText(orderUpdateDraft(withEta, settings));
     }
   }, [order, tab, eta, settings]);
@@ -2196,8 +3326,16 @@ function NotifyModal({ order, onClose }: { order: SalesOrder | null; onClose: ()
 
   const saveEta = async () => {
     if (!eta) return;
-    await saveDoc("salesOrders", { ...order, expectedDelivery: new Date(eta).getTime() });
-    logActivity("Set delivery date", "salesOrder", `${order.orderNo} → ${eta}`, order.orderNo);
+    await saveDoc("salesOrders", {
+      ...order,
+      expectedDelivery: new Date(eta).getTime(),
+    });
+    logActivity(
+      "Set delivery date",
+      "salesOrder",
+      `${order.orderNo} → ${eta}`,
+      order.orderNo,
+    );
     toast.success("Expected delivery saved");
   };
 
@@ -2218,18 +3356,30 @@ function NotifyModal({ order, onClose }: { order: SalesOrder | null; onClose: ()
       wide
       footer={
         <>
-          <Button variant="secondary" onClick={onClose}>Close</Button>
-          <Button variant="secondary" onClick={copy}><Copy className="h-4 w-4" /> Copy</Button>
-          <Button onClick={() => shareTextWhatsapp(text, salonPhone)}><MessageCircle className="h-4 w-4" /> WhatsApp</Button>
+          <Button variant="secondary" onClick={onClose}>
+            Close
+          </Button>
+          <Button variant="secondary" onClick={copy}>
+            <Copy className="h-4 w-4" /> Copy
+          </Button>
+          <Button onClick={() => shareTextWhatsapp(text, salonPhone)}>
+            <MessageCircle className="h-4 w-4" /> WhatsApp
+          </Button>
         </>
       }
     >
       <div className="space-y-4">
         <div className="flex gap-2">
-          <button onClick={() => setTab("payment")} className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-sm font-medium ${tab === "payment" ? "bg-slate-900 text-white dark:bg-white dark:text-slate-900" : "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300"}`}>
+          <button
+            onClick={() => setTab("payment")}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-sm font-medium ${tab === "payment" ? "bg-slate-900 text-white dark:bg-white dark:text-slate-900" : "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300"}`}
+          >
             <Bell className="h-4 w-4" /> Payment reminder
           </button>
-          <button onClick={() => setTab("delivery")} className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-sm font-medium ${tab === "delivery" ? "bg-slate-900 text-white dark:bg-white dark:text-slate-900" : "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300"}`}>
+          <button
+            onClick={() => setTab("delivery")}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-sm font-medium ${tab === "delivery" ? "bg-slate-900 text-white dark:bg-white dark:text-slate-900" : "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300"}`}
+          >
             <Truck className="h-4 w-4" /> Delivery update
           </button>
         </div>
@@ -2243,22 +3393,41 @@ function NotifyModal({ order, onClose }: { order: SalesOrder | null; onClose: ()
         {tab === "delivery" && (
           <div className="flex items-end gap-2">
             <Field label="Expected delivery date">
-              <Input type="date" value={eta} onChange={(e) => setEta(e.target.value)} />
+              <Input
+                type="date"
+                value={eta}
+                onChange={(e) => setEta(e.target.value)}
+              />
             </Field>
-            <Button variant="secondary" onClick={saveEta} disabled={!eta}><Save className="h-4 w-4" /> Save date</Button>
+            <Button variant="secondary" onClick={saveEta} disabled={!eta}>
+              <Save className="h-4 w-4" /> Save date
+            </Button>
           </div>
         )}
 
         <Field label="Draft message (editable, customer-facing only — no internal data)">
-          <Textarea rows={12} value={text} onChange={(e) => setText(e.target.value)} className="font-mono text-xs" />
+          <Textarea
+            rows={12}
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            className="font-mono text-xs"
+          />
         </Field>
       </div>
     </Modal>
   );
 }
 
-function DeliveryDateModal({ order, onClose }: { order: SalesOrder | null; onClose: () => void }) {
-  const [dateType, setDateType] = useState<"expected" | "delivered">("expected");
+function DeliveryDateModal({
+  order,
+  onClose,
+}: {
+  order: SalesOrder | null;
+  onClose: () => void;
+}) {
+  const [dateType, setDateType] = useState<"expected" | "delivered">(
+    "expected",
+  );
   const [dateValue, setDateValue] = useState("");
   const [saving, setSaving] = useState(false);
 
@@ -2293,7 +3462,10 @@ function DeliveryDateModal({ order, onClose }: { order: SalesOrder | null; onClo
     try {
       // Use noon to avoid timezone shift issues
       const ts = new Date(`${dateValue}T12:00:00`).getTime();
-      const updates: { expectedDelivery?: number | null; deliveredAt?: number | null } = {};
+      const updates: {
+        expectedDelivery?: number | null;
+        deliveredAt?: number | null;
+      } = {};
       if (dateType === "expected") {
         updates.expectedDelivery = ts;
       } else {
@@ -2301,7 +3473,7 @@ function DeliveryDateModal({ order, onClose }: { order: SalesOrder | null; onClo
       }
       await saveOrderDeliveryDate(order.id, updates, order.orderNo);
       toast.success(
-        `${dateType === "expected" ? "Expected delivery" : "Delivered"} date saved for ${order.orderNo}`
+        `${dateType === "expected" ? "Expected delivery" : "Delivered"} date saved for ${order.orderNo}`,
       );
       onClose();
     } catch (err: any) {
@@ -2313,13 +3485,14 @@ function DeliveryDateModal({ order, onClose }: { order: SalesOrder | null; onClo
   };
 
   const handleClear = async () => {
-    if (!window.confirm(`Clear delivery date for order ${order.orderNo}?`)) return;
+    if (!window.confirm(`Clear delivery date for order ${order.orderNo}?`))
+      return;
     setSaving(true);
     try {
       await saveOrderDeliveryDate(
         order.id,
         { expectedDelivery: null, deliveredAt: null },
-        order.orderNo
+        order.orderNo,
       );
       toast.success(`Delivery date removed for ${order.orderNo}`);
       onClose();
@@ -2338,11 +3511,13 @@ function DeliveryDateModal({ order, onClose }: { order: SalesOrder | null; onClo
       footer={
         <div className="flex w-full items-center justify-between gap-2">
           <div>
-            {(order.expectedDelivery || order.deliveredAt) ? (
+            {order.expectedDelivery || order.deliveredAt ? (
               <Button variant="danger" onClick={handleClear} disabled={saving}>
                 <Trash2 className="h-4 w-4 mr-1.5" /> Clear Date
               </Button>
-            ) : <span />}
+            ) : (
+              <span />
+            )}
           </div>
           <div className="flex items-center gap-2">
             <Button variant="secondary" onClick={onClose} disabled={saving}>
@@ -2360,7 +3535,10 @@ function DeliveryDateModal({ order, onClose }: { order: SalesOrder | null; onClo
           <div>
             <span className="text-slate-400 font-medium">Customer:</span>{" "}
             <span className="font-semibold text-slate-800 dark:text-slate-200">
-              {(order as any).resolvedSalonName || order.salonName || (order as any).customerName || "-"}
+              {(order as any).resolvedSalonName ||
+                order.salonName ||
+                (order as any).customerName ||
+                "-"}
             </span>
           </div>
           <div>
@@ -2387,7 +3565,9 @@ function DeliveryDateModal({ order, onClose }: { order: SalesOrder | null; onClo
               <Calendar className="h-4 w-4 text-blue-600 dark:text-blue-400 shrink-0" />
               <div>
                 <div className="font-semibold">Expected Delivery (ETA)</div>
-                <div className="text-[10px] text-slate-400">Scheduled arrival date</div>
+                <div className="text-[10px] text-slate-400">
+                  Scheduled arrival date
+                </div>
               </div>
             </button>
 
@@ -2403,7 +3583,9 @@ function DeliveryDateModal({ order, onClose }: { order: SalesOrder | null; onClo
               <Truck className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
               <div>
                 <div className="font-semibold">Actual Delivered Date</div>
-                <div className="text-[10px] text-slate-400">When package was received</div>
+                <div className="text-[10px] text-slate-400">
+                  When package was received
+                </div>
               </div>
             </button>
           </div>
@@ -2412,7 +3594,9 @@ function DeliveryDateModal({ order, onClose }: { order: SalesOrder | null; onClo
         {/* Date Picker Input */}
         <div>
           <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block mb-1.5">
-            {dateType === "expected" ? "Expected Delivery Date:" : "Delivered On:"}
+            {dateType === "expected"
+              ? "Expected Delivery Date:"
+              : "Delivered On:"}
           </label>
           <Input
             type="date"

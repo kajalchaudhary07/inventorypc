@@ -637,7 +637,17 @@ export async function updateOrderPricing(
   order: SalesOrder,
   lines: OrderLine[],
   updateMaster: boolean,
-  extras?: { extraCharges?: { id: string; label: string; amount: number }[]; invoiceNote?: string; deliveryEnabled?: boolean; detailFields?: DetailFieldsConfig }
+  extras?: {
+  extraCharges?: { id: string; label: string; amount: number }[];
+  invoiceNote?: string;
+  deliveryEnabled?: boolean;
+  detailFields?: DetailFieldsConfig;
+
+  // Emergency delivery fields
+  deliveryType?: "standard" | "emergency";
+  isEmergency?: boolean;
+  emergencyFee?: number;
+}
 ) {
   const extraCharges = extras?.extraCharges ?? order.extraCharges ?? [];
   const totals = orderTotals(lines, extraCharges);
@@ -662,16 +672,35 @@ export async function updateOrderPricing(
   }));
 
   const updatedOrder = {
-    ...order,
-    lines,
-    items,
-    ...totals,
-    extraCharges,
-    deliveryEnabled: extras?.deliveryEnabled !== undefined ? extras.deliveryEnabled : (order.deliveryEnabled ?? false),
-    detailFields: extras?.detailFields ?? order.detailFields ?? null,
-    invoiceNote: extras?.invoiceNote ?? order.invoiceNote ?? "",
-    updatedAt: Date.now(),
-  };
+  ...order,
+  lines,
+  items,
+  ...totals,
+  extraCharges,
+
+  deliveryEnabled:
+    extras?.deliveryEnabled !== undefined
+      ? extras.deliveryEnabled
+      : (order.deliveryEnabled ?? false),
+
+  detailFields:
+    extras?.detailFields ?? order.detailFields ?? null,
+
+  invoiceNote:
+    extras?.invoiceNote ?? order.invoiceNote ?? "",
+
+  // Emergency delivery settings
+  deliveryType:
+    extras?.deliveryType ?? order.deliveryType ?? "standard",
+
+  isEmergency:
+    extras?.isEmergency ?? order.isEmergency ?? false,
+
+  emergencyFee:
+    extras?.emergencyFee ?? order.emergencyFee ?? 0,
+
+  updatedAt: Date.now(),
+};
   await saveDoc("salesOrders", updatedOrder);
 
   // Update the local store so UI reflects immediately
