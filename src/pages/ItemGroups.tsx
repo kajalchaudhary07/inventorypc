@@ -49,6 +49,14 @@ export default function ItemGroups() {
   };
 
   const create = async () => {
+    if (
+  variants.some(
+    (v) => !Number.isFinite(Number(v.stock)) || Number(v.stock) < 0
+  )
+) {
+  toast.error("Variant stock cannot be negative.");
+  return;
+}
     const pa = parsedAttrs();
     const group: ItemGroup = { id: uid(), name, brand, category, unit, attributes: pa, createdAt: Date.now() };
     await saveDoc("itemGroups", group);
@@ -129,7 +137,19 @@ export default function ItemGroups() {
                     <Input value={v.sku} onChange={(e) => setVariants(variants.map((x, j) => j === i ? { ...x, sku: e.target.value } : x))} placeholder="SKU" />
                     <Input type="number" value={v.cost} onChange={(e) => setVariants(variants.map((x, j) => j === i ? { ...x, cost: Number(e.target.value) } : x))} placeholder="Cost" />
                     <Input type="number" value={v.price} onChange={(e) => setVariants(variants.map((x, j) => j === i ? { ...x, price: Number(e.target.value) } : x))} placeholder="Price" />
-                    <Input type="number" value={v.stock} onChange={(e) => setVariants(variants.map((x, j) => j === i ? { ...x, stock: Number(e.target.value) } : x))} placeholder="Stock" />
+                    <Input
+  type="number"
+  min={0}
+  value={v.stock}
+  onChange={(e) =>
+    setVariants(
+      variants.map((x, j) =>
+        j === i ? { ...x, stock: Number(e.target.value) } : x
+      )
+    )
+  }
+  placeholder="Stock"
+/>
                   </div>
                 </div>
               ))}

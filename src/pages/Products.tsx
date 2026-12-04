@@ -184,32 +184,52 @@ export default function Products() {
   const statusBadge = (p: Product) =>
     isOut(p) ? <StatusBadge value="Out" /> : isLow(p) ? <StatusBadge value="Low" /> : p.status === "archived" ? <StatusBadge value="Archived" /> : <StatusBadge value="In stock" />;
 
-  const updateField = async (p: Product, field: "stock" | "costPrice" | "originalPrice" | "sellingPrice", newValue: number) => {
-    const current = p[field];
-    if (newValue === current) {
-      return;
-    }
-    try {
-      const updated = { ...p, [field]: newValue, updatedAt: Date.now() };
+  const updateField = async (
+  p: Product,
+  field: "stock" | "costPrice" | "originalPrice" | "sellingPrice",
+  newValue: number,
+) => {
+  if (!Number.isFinite(newValue) || newValue < 0) {
+    toast.error("Enter a valid non-negative value");
+    return;
+  }
+
+  try {
+    if (field === "stock") {
+      // Update only stock in Firestore.
+      // Do not save other fields from an old product object.
+      await updateProductField(p.id, "stock", newValue);
+    } else {
+      const updated = {
+        ...p,
+        [field]: newValue,
+        updatedAt: Date.now(),
+      };
+
       await saveDoc("products", updated);
-      
-      // Update the local store to reflect changes immediately
+
       const allProducts = useDataStore.getState().products;
-      const updated_products = allProducts.map(prod => prod.id === p.id ? updated : prod);
-      useDataStore.getState().setCollection("products", updated_products);
-      
-      const fieldName = {
-        stock: "Stock",
-        costPrice: "Cost",
-        originalPrice: "MRP",
-        sellingPrice: "Sell price",
-      }[field];
-      toast.success(`${fieldName} updated`);
-    } catch (err) {
-      console.error("Error saving field:", field, err);
-      toast.error(`Failed to save ${field}`);
+      useDataStore.getState().setCollection(
+        "products",
+        allProducts.map((prod) =>
+          prod.id === p.id ? updated : prod,
+        ),
+      );
     }
-  };
+
+    const fieldName = {
+      stock: "Stock",
+      costPrice: "Cost",
+      originalPrice: "MRP",
+      sellingPrice: "Sell price",
+    }[field];
+
+    toast.success(`${fieldName} updated`);
+  } catch (err) {
+    console.error("Error saving field:", field, err);
+    toast.error(`Failed to save ${field}`);
+  }
+};
 
   const EditableCell = ({ value, field, product }: { value: number; field: "stock" | "costPrice" | "originalPrice" | "sellingPrice"; product: Product }) => {
     const cellKey = `${product.id}-${field}`;

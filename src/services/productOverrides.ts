@@ -84,33 +84,12 @@ export function clearAllVariantStockOverrides(): void {
  * Returns the product with updated variant.stock values where an override exists.
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-export function applyVariantStockOverrides<T extends Record<string, any>>(
-  product: T
-): T {
-  const variants: any[] = Array.isArray((product as any).variants)
-    ? (product as any).variants
-    : [];
-  if (variants.length === 0) return product;
-
-  const overrides = getVariantStockOverrides();
-  const productId = String(product.id || "");
-  let changed = false;
-
-  const updatedVariants = variants.map((v: any) => {
-    const key = `${productId}__${String(v.id || "")}`;
-    const keyByName = `${productId}__${String(v.name || v.shadeName || v.value || "")}`;
-    if (key in overrides) {
-      changed = true;
-      return { ...v, stock: overrides[key], quantity: overrides[key], qty: overrides[key] };
-    }
-    if (keyByName in overrides) {
-      changed = true;
-      return { ...v, stock: overrides[keyByName], quantity: overrides[keyByName], qty: overrides[keyByName] };
-    }
-    return v;
-  });
-
-  return changed ? { ...product, variants: updatedVariants } : product;
+export function applyVariantStockOverrides<
+  T extends Record<string, any>
+>(product: T): T {
+  // Firestore is the source of truth for variant stock.
+  // Prevent stale browser LocalStorage from overwriting fresh stock.
+  return product;
 }
 
 /**
@@ -188,7 +167,7 @@ export function mergeProductWithOverrides<T extends Record<string, unknown>>(
   const merged = { ...product };
   if (override.costPrice !== undefined) (merged as any).costPrice = override.costPrice;
   if (override.sellingPrice !== undefined) (merged as any).sellingPrice = override.sellingPrice;
-  if (override.stock !== undefined) (merged as any).stock = override.stock;
+ 
   if (override.reorderLevel !== undefined) (merged as any).reorderLevel = override.reorderLevel;
   return merged;
 }
