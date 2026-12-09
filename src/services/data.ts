@@ -597,6 +597,43 @@ export async function setOrderStatus(order: SalesOrder, status: SalesStatus) {
         ...(savedSalesOrder || {}),
       };
 
+      // Always use the latest saved order lines.
+// Never adjust stock using stale order lines from the UI.
+const latestLines = latestOrder.lines || [];
+
+const productLines = latestLines.map((line: any) => {
+  const separator = line.productId.includes("::") ? "::" : "__";
+  const [productId, variantId] = line.productId.split(separator);
+
+  const product =
+    (state.adminProducts || []).find((p: any) => p.id === productId) ||
+    (state.inventoryProducts || []).find((p: any) => p.id === productId);
+
+  if (!product) {
+    throw new Error(`Product not found for order line: ${line.productId}`);
+  }
+
+  const collectionName =
+    product.isInventoryOnly || product.source === "manual"
+      ? "inventoryProducts"
+      : "products";
+
+  return {
+    line,
+    product,
+    productId,
+    variantId,
+    productRef: doc(db, collectionName, productId),
+    variantRef: variantId
+      ? doc(db, collectionName, productId, "variants", variantId)
+      : null,
+  };
+});
+
+const movementRefs = productLines.map(() =>
+  doc(collection(db, "stockMovements")),
+);
+
       // Read every product and variant before writing.
       const productSnapshots = new Map<string, any>();
       const variantSnapshots = new Map<string, any>();
@@ -617,20 +654,22 @@ export async function setOrderStatus(order: SalesOrder, status: SalesStatus) {
         }
       }
 
-      const wasDecremented =
-        savedSalesOrder?.inventoryReduced === true ||
-        savedAppOrder?.inventoryReduced === true ||
-        (savedSalesOrder?.inventoryReduced !== false &&
-          savedAppOrder?.inventoryReduced !== false &&
-          (DECREMENTED_STATUSES.includes(
-            savedSalesOrder?.status ?? savedSalesOrder?.inventoryStatus,
-          ) ||
-            DECREMENTED_STATUSES.includes(
-              savedAppOrder?.status ?? savedAppOrder?.orderStatus,
-            ) ||
-            DECREMENTED_STATUSES.includes(latestOrder.status)));
+      // Use persisted inventory state as the source of truth.
+const wasDecremented =
+  savedSalesOrder?.inventoryReduced === true ||
+  savedAppOrder?.inventoryReduced === true ||
+  (
+    savedSalesOrder?.inventoryReduced == null &&
+    savedAppOrder?.inventoryReduced == null &&
+    (
+      savedSalesOrder?.status === "Delivered" ||
+      savedAppOrder?.status === "Delivered" ||
+      savedSalesOrder?.inventoryStatus === "Delivered" ||
+      savedAppOrder?.orderStatus === "Delivered"
+    )
+  );
 
-      const shouldChangeStock = wasDecremented !== isDecremented;
+const shouldChangeStock = wasDecremented !== isDecremented;
 
       // Keep timestamps from the latest saved order.
       finalStamp = {
@@ -1594,6 +1633,59 @@ export async function updateOrderPricing(
     updatedAt: Date.now(),
   };
   await saveDoc("salesOrders", updatedOrder);
+
+  // If this order already reduced inventory (e.g. Delivered), reconcile stock
+  // when invoice/order quantities are edited. Only apply the quantity delta,
+  // never the full new quantity, so saving unchanged lines won't deduct twice.
+  const orderAlreadyReducedInventory =
+    order.inventoryReduced === true || order.status === "Delivered";
+
+  if (orderAlreadyReducedInventory) {
+    const previousLines = order.lines || [];
+    const nextLines = lines || [];
+    const quantityByProduct = new Map<string, { oldQty: number; newQty: number }>();
+
+    for (const line of previousLines) {
+      const key = String(line.productId);
+      const entry = quantityByProduct.get(key) || { oldQty: 0, newQty: 0 };
+      entry.oldQty += Number(line.qty) || 0;
+      quantityByProduct.set(key, entry);
+    }
+
+    for (const line of nextLines) {
+      const key = String(line.productId);
+      const entry = quantityByProduct.get(key) || { oldQty: 0, newQty: 0 };
+      entry.newQty += Number(line.qty) || 0;
+      quantityByProduct.set(key, entry);
+    }
+
+    const currentState = useDataStore.getState() as any;
+    for (const [fullProductId, quantities] of quantityByProduct) {
+      const delta = quantities.newQty - quantities.oldQty;
+      if (!delta) continue;
+
+      const separator = fullProductId.includes("::") ? "::" : "__";
+      const [productId, variantId] = fullProductId.split(separator);
+      const product =
+        (currentState.adminProducts || []).find((item: any) => item.id === productId) ||
+        (currentState.inventoryProducts || []).find((item: any) => item.id === productId) ||
+        (currentState.products || []).find((item: any) => item.id === productId);
+
+      if (!product) {
+        throw new Error(`Product not found while reconciling delivered order quantity: ${productId}`);
+      }
+
+      // Delivered quantity increased: deduct the additional units.
+      // Delivered quantity decreased: return the removed units to stock.
+      await adjustStock(
+        product,
+        delta > 0 ? "out" : "in",
+        Math.abs(delta),
+        `Delivered order quantity edited (${order.orderNo || order.id})`,
+        variantId || undefined,
+      );
+    }
+  }
 
   // Update the local store so UI reflects immediately
   // eslint-disable-next-line @typescript-eslint/no-explicit-any

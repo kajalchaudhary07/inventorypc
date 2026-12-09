@@ -497,6 +497,7 @@ export default function AppProductsPage() {
   const [search, setSearch] = useState<string>(initialFilters.search || "");
   const [showModal, setShowModal] = useState(false);
   const [showEditAppProductModal, setShowEditAppProductModal] = useState(false);
+  const [showQuickEditModal, setShowQuickEditModal] = useState(false);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [activeTab, setActiveTab] = useState<"admin" | "manual">(initialFilters.activeTab || "admin");
   const [deletingId, setDeletingId] = useState<string | null>(null);
@@ -922,6 +923,12 @@ export default function AppProductsPage() {
                                 className="p-1 text-slate-400 hover:text-blue-600 transition" title="Edit">
                                 <Pencil size={13} />
                               </button>
+                              <button
+                                onClick={(e) => { e.stopPropagation(); setEditingAppProduct(product); setShowQuickEditModal(true); }}
+                                className="px-2 py-1 text-[11px] font-medium text-blue-600 bg-blue-50 border border-blue-200 rounded hover:bg-blue-100 transition whitespace-nowrap"
+                                title="Quick Edit Product">
+                                Quick Edit
+                              </button>
                             </div>
                           </td>
                         )}
@@ -962,6 +969,12 @@ export default function AppProductsPage() {
         product={editingAppProduct}
       />
 
+      <QuickEditAppProductModal
+        open={showQuickEditModal}
+        onClose={() => { setShowQuickEditModal(false); setEditingAppProduct(null); }}
+        product={editingAppProduct}
+      />
+
       <ProductDetailModal
         open={!!selectedDetailProduct}
         onClose={() => setSelectedDetailProduct(null)}
@@ -969,6 +982,124 @@ export default function AppProductsPage() {
         frequencies={frequencies}
       />
     </>
+  );
+}
+
+// ─── Quick Edit App Product Modal (separate from the original pencil Edit) ───
+function QuickEditAppProductModal({
+  product,
+  open,
+  onClose,
+}: {
+  product: AnyRecord | null;
+  open: boolean;
+  onClose: () => void;
+}) {
+  const [saving, setSaving] = useState(false);
+  const [form, setForm] = useState({
+    name: "", sku: "", barcode: "", category: "", brand: "", unit: "pcs",
+    stock: "", reorderLevel: "", costPrice: "", sellingPrice: "",
+  });
+
+  useEffect(() => {
+    if (!product || !open) return;
+    const override = getProductOverride(product.id);
+    const merged = mergeProductWithOverrides(product, override);
+    setForm({
+      name: merged.name ?? "",
+      sku: merged.sku ?? "",
+      barcode: merged.barcode ?? "",
+      category: merged.category ?? merged.categoryName ?? "",
+      brand: merged.brand ?? "",
+      unit: merged.unit ?? "pcs",
+      stock: merged.stock != null ? String(merged.stock) : String(getProductTotalStock(merged)),
+      reorderLevel: merged.reorderLevel != null ? String(merged.reorderLevel) : "",
+      costPrice: merged.costPrice != null ? String(merged.costPrice) : "",
+      sellingPrice: (merged.sellingPrice ?? merged.price) != null ? String(merged.sellingPrice ?? merged.price) : "",
+    });
+  }, [product, open]);
+
+  const set = (field: keyof typeof form, value: string) =>
+    setForm((prev) => ({ ...prev, [field]: value }));
+
+  const handleSave = async () => {
+    if (!product) return;
+    setSaving(true);
+    try {
+      // Persist text/specification fields to the product record.
+      for (const field of ["name", "sku", "barcode", "category", "brand", "unit"] as const) {
+        await updateProductField(product.id, field, form[field]);
+      }
+      const cost = form.costPrice.trim() === "" ? undefined : Number(form.costPrice);
+      const selling = form.sellingPrice.trim() === "" ? undefined : Number(form.sellingPrice);
+      const stock = form.stock.trim() === "" ? undefined : Number(form.stock);
+      const reorder = form.reorderLevel.trim() === "" ? undefined : Number(form.reorderLevel);
+      if ([cost, selling, stock, reorder].some((n) => n !== undefined && !Number.isFinite(n))) {
+        toast.error("Please enter valid numbers for price and stock fields");
+        return;
+      }
+      saveProductOverride(product.id, {
+        costPrice: cost,
+        sellingPrice: selling,
+        stock,
+        reorderLevel: reorder,
+      });
+      if (cost !== undefined) await updateProductField(product.id, "costPrice", cost);
+      if (selling !== undefined) await updateProductField(product.id, "sellingPrice", selling);
+      if (stock !== undefined) await updateProductField(product.id, "stock", stock);
+      if (reorder !== undefined) await updateProductField(product.id, "reorderLevel", reorder);
+      toast.success("Product quick-edited successfully");
+      onClose();
+    } catch (err) {
+      console.error("Quick edit save failed:", err);
+      toast.error("Failed to save quick edit");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  if (!product) return null;
+  const textField = (label: string, field: keyof typeof form, placeholder = "") => (
+    <div>
+      <label className="mb-1 block text-xs font-medium text-slate-600">{label}</label>
+      <Input value={form[field]} onChange={(e) => set(field, e.target.value)} placeholder={placeholder} />
+    </div>
+  );
+  const numberField = (label: string, field: keyof typeof form, placeholder = "") => (
+    <div>
+      <label className="mb-1 block text-xs font-medium text-slate-600">{label}</label>
+      <Input type="number" min="0" step="0.01" value={form[field]} onChange={(e) => set(field, e.target.value)} placeholder={placeholder} />
+    </div>
+  );
+
+  return (
+    <Modal open={open} onClose={onClose} title={`Quick Edit: ${product.name || "Product"}`} footer={
+      <>
+        <Button variant="ghost" onClick={onClose}>Cancel</Button>
+        <Button onClick={handleSave} disabled={saving}>{saving ? "Saving..." : "Save Changes"}</Button>
+      </>
+    }>
+      <div className="p-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
+        {textField("Product Name", "name", "Enter product name")}
+        {textField("SKU", "sku", "Enter SKU")}
+        {textField("Barcode", "barcode", "Enter barcode")}
+        {textField("Category", "category", "Enter category")}
+        {textField("Brand", "brand", "Enter brand")}
+        <div>
+          <label className="mb-1 block text-xs font-medium text-slate-600">Unit</label>
+          <select value={form.unit} onChange={(e) => set("unit", e.target.value)} className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
+            {(["pcs", "ml", "L", "g", "kg", "pack", "box", "set", "bottle", "tube", "pair", "dozen"] as const).map((unit) => <option key={unit} value={unit}>{unit}</option>)}
+          </select>
+        </div>
+        {numberField("Stock Qty", "stock", "Current stock")}
+        {numberField("Reorder Level", "reorderLevel", "Low stock alert level")}
+        {numberField("Cost Price (₹)", "costPrice", "Purchase cost")}
+        {numberField("Selling Price (₹)", "sellingPrice", "Selling price")}
+        <div className="sm:col-span-2 rounded-md border border-blue-100 bg-blue-50 px-3 py-2 text-xs text-blue-700">
+          Quick Edit is a separate form. The normal pencil Edit button and its existing modal are unchanged.
+        </div>
+      </div>
+    </Modal>
   );
 }
 
