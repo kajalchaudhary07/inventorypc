@@ -3,7 +3,7 @@ import { useSearchParams } from "react-router-dom";
 import { Package, Search, Plus, ChevronDown, ChevronRight, Trash2, Pencil, FileDown, X, Eye } from "lucide-react";
 import toast from "react-hot-toast";
 import { useDataStore } from "@/store/dataStore";
-import { saveInventoryProduct, deleteInventoryProduct, updateInventoryProductField, updateVariantField } from "@/services/data";
+import { saveInventoryProduct, deleteInventoryProduct, updateInventoryProductField, updateVariantField, saveManualAppStock } from "@/services/data";
 import { deleteToBin } from "@/services/recycleBin";
 import { Button, Card, PageHeader, Input } from "@/components/ui/primitives";
 import { Modal } from "@/components/ui/Modal";
@@ -65,8 +65,11 @@ function InlineEditCell({
     if (!isNaN(num) && num !== value) {
       setSaving(true);
       try {
-        if (variantId) await updateVariantField(productId, variantId, field, num, variantName);
+        if (isAdmin && field === "stock") await saveManualAppStock(productId, num, variantId);
+        else if (variantId) await updateVariantField(productId, variantId, field, num, variantName);
         else if (!isAdmin) await updateInventoryProductField(productId, field, num);
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : "Could not save stock.");
       } finally {
         setSaving(false);
       }
@@ -343,7 +346,7 @@ function VariantRows({
               <InlineEditCell productId={productId} variantId={v.id} variantName={variantLabel} field="mrp" value={v.originalPrice ?? v.mrp ?? null} isAdmin readOnly={readOnly} />
             </td>
             <td className="px-6 py-2 text-center text-xs">
-              <InlineEditCell productId={productId} variantId={v.id} variantName={variantLabel} field="stock" value={v.stock ?? null} prefix="" isAdmin readOnly={readOnly} />
+              <InlineEditCell productId={productId} variantId={v.id} variantName={variantLabel} field="stock" value={v.stock ?? null} prefix="" isAdmin={readOnly} />
             </td>
             <td className="px-4 py-2" />
           </tr>
@@ -751,7 +754,6 @@ export default function AppProductsPage() {
                               value={product.stock ?? 0}
                               prefix=""
                               isAdmin={activeTab === "admin"}
-                              readOnly={activeTab === "admin"}
                             />
                           )}
                         </td>
@@ -810,7 +812,7 @@ export default function AppProductsPage() {
 
       {activeTab === "admin" && (
         <div className="mt-4 p-3 bg-blue-50 border border-blue-200 rounded-lg text-xs text-blue-800">
-          📌 <strong>Read-only:</strong> App products (price, MRP, GST, stock) are managed in the admin dashboard. Changes there appear here automatically.
+          Stock can be edited here and stays as set until edited again. Other app product details are managed in the admin dashboard.
         </div>
       )}
 

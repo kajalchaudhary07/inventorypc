@@ -129,15 +129,25 @@ export function initData(): () => void {
   const variantsMap: Record<string, any[]> = {};
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let rawAdminProducts: any[] = [];
+  let manualStock: Record<string, any> = {};
 
   const publishAdminProducts = () => {
-    const merged = rawAdminProducts.map((p) => ({
-      ...p,
-      variants: resolveProductVariants(p, variantsMap[p.id]),
-    }));
+    const merged = rawAdminProducts.map((p) => {
+      const override = manualStock[p.id] || {};
+      const variants = resolveProductVariants(p, variantsMap[p.id]).map((v: any) => {
+        const stock = override.variants?.[v.id];
+        return stock == null ? v : { ...v, stock, quantity: stock, qty: stock };
+      });
+      return { ...p, ...(override.stock == null ? {} : { stock: override.stock, quantity: override.stock, qty: override.stock }), variants };
+    });
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     (useDataStore.getState() as any).setCollection("adminProducts", merged);
   };
+
+  unsubs.push(onSnapshot(doc(db!, "settings", "manualAppStock"), (snap) => {
+    manualStock = snap.data()?.products || {};
+    publishAdminProducts();
+  }, (err) => console.error("[manual stock] listener failed:", err)));
 
   unsubs.push(
     onSnapshot(collection(db!, "products"), (snap) => {
@@ -1048,6 +1058,22 @@ export async function updateProductField(
   console.warn(
     `[locked] Ignored "${field}" update on app product ${productId}. App products are managed in the admin dashboard.`,
   );
+}
+
+// Stock is maintained separately from the customer-facing catalog and automatic order updates.
+export async function saveManualAppStock(productId: string, stock: number, variantId?: string) {
+  if (!Number.isFinite(stock) || stock < 0) throw new Error("Stock must be a non-negative number.");
+  if (isFirebaseConfigured && db) {
+    const entry = variantId ? { variants: { [variantId]: stock } } : { stock };
+    await setDoc(doc(db, "settings", "manualAppStock"), { products: { [productId]: entry } }, { merge: true });
+  } else {
+    const state = useDataStore.getState() as any;
+    state.setCollection("adminProducts", (state.adminProducts || []).map((p: any) => {
+      if (p.id !== productId) return p;
+      if (!variantId) return { ...p, stock, quantity: stock, qty: stock };
+      return { ...p, variants: (p.variants || []).map((v: any) => v.id === variantId ? { ...v, stock, quantity: stock, qty: stock } : v) };
+    }));
+  }
 }
 
 // ─── Update a field on an inventory-only product ────────────────────────────
