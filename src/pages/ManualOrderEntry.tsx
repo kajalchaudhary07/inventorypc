@@ -10,7 +10,8 @@ import { useAuthStore } from "@/store/authStore";
 import { createSalesOrder, saveDoc, logActivity } from "@/services/data";
 import { inr, uid, normalizeSearchText, calculateCustomerMatchScore } from "@/lib/utils";
 import { orderTotals } from "@/lib/calc";
-import type { OrderLine, PaymentStatus, SalesChannel, Salon } from "@/types";
+import type { GstMode, OrderLine, PaymentStatus, SalesChannel, Salon } from "@/types";
+import { detectTaxType, INDIAN_STATES_LIST, resolvePlaceOfSupply } from "@/lib/gst";
 import { getMergedProducts } from "@/services/productOverrides";
 import { isRecordActive, getBinItems } from "@/services/recycleBin";
 
@@ -35,7 +36,8 @@ export default function ManualOrderEntry() {
   const { salons: rawSalons } = useDataStore();
   const rawAdminProducts = useDataStore((s: any) => s.adminProducts || []) as AnyRecord[];
   const rawAdminCustomers = useDataStore((s: any) => s.adminCustomers || []);
-  const defaultGst = useUIStore((s) => s.settings.defaultGst);
+  const settings = useUIStore((s) => s.settings);
+  const defaultGst = settings.defaultGst;
 
   const binIds = useMemo(() => new Set(getBinItems().map((b) => b.id)), []);
 
@@ -56,6 +58,9 @@ export default function ManualOrderEntry() {
   const [manualAmountPaid, setManualAmountPaid] = useState<number>(0);
   const [salesExecutive, setSalesExecutive] = useState("");
   const [deliveryCharge, setDeliveryCharge] = useState<number>(0);
+  const [gstMode, setGstMode] = useState<GstMode>("exclusive");
+  const [customerGstin, setCustomerGstin] = useState("");
+  const [placeOfSupply, setPlaceOfSupply] = useState("");
   const [search, setSearch] = useState("");
   const [lines, setLines] = useState<OrderLine[]>([]);
   const [newSalonOpen, setNewSalonOpen] = useState(false);
@@ -392,12 +397,15 @@ export default function ManualOrderEntry() {
     const sku = variant?.sku || p.sku || "";
     const price = variant?.price ?? p.price ?? p.sellingPrice ?? 0;
     const cost = p.costPrice ?? 0;
-    const gstRate = p.gstRate ?? 0;
+    const rawGst = Number(variant?.gstRate ?? p.gstRate ?? 0);
+    const gstRate = rawGst > 0 ? rawGst : (Number(defaultGst) || 18);
+    const hsnCode = p.hsnCode || "";
+    const mrp = Number(variant?.originalPrice ?? variant?.mrp ?? p.originalPrice ?? p.mrp ?? price);
 
     setLines((prev) => {
       const exist = prev.find((l) => l.productId === lineId);
       if (exist) return prev.map((l) => l.productId === lineId ? { ...l, qty: l.qty + 1 } : l);
-      return [...prev, { productId: lineId, name, sku, qty: 1, price, cost, gstRate, discount: 0 }];
+      return [...prev, { productId: lineId, name, sku, hsnCode, mrp, qty: 1, price, cost, gstRate, discount: 0 }];
     });
     setSearch("");
     setVariantPickerProduct(null);
@@ -415,7 +423,20 @@ export default function ManualOrderEntry() {
   const extraCharges = useMemo(() => {
     return deliveryCharge > 0 ? [{ id: "delivery", label: "Delivery Charges", amount: deliveryCharge }] : [];
   }, [deliveryCharge]);
-  const totals = orderTotals(lines, extraCharges);
+  const totals = orderTotals(lines, extraCharges, gstMode);
+
+  const selectedSalon = useMemo(() => salons.find((s) => s.id === salonId), [salons, salonId]);
+  const effectiveCustomerGstin = (customerGstin || selectedSalon?.gstin || "").trim().toUpperCase();
+  const effectivePlaceOfSupply = resolvePlaceOfSupply(
+    placeOfSupply || selectedSalon?.region,
+    effectiveCustomerGstin,
+    settings.companyState
+  );
+  const effectiveTaxType = detectTaxType(
+    settings.companyGstin || settings.companyState,
+    effectivePlaceOfSupply,
+    effectiveCustomerGstin
+  );
 
   const submit = async () => {
     const salon = salons.find((s) => s.id === salonId);
@@ -448,6 +469,10 @@ export default function ManualOrderEntry() {
       lines,
       ...totals,
       extraCharges,
+      gstMode,
+      gstType: effectiveTaxType,
+      customerGstin: effectiveCustomerGstin || undefined,
+      placeOfSupply: effectivePlaceOfSupply,
       status: "Pending",
       paymentStatus: payment,
       amountPaid: finalAmountPaid,
@@ -642,8 +667,27 @@ export default function ManualOrderEntry() {
                       </td>
                       <td className="py-2 text-right tabular-nums">{inr(l.price)}</td>
                       <td className="py-2 text-right"><input type="number" value={l.discount} onChange={(e) => update(l.productId, { discount: Number(e.target.value) })} className="w-16 rounded border border-slate-200 px-1.5 py-1 text-right text-sm dark:border-slate-700 dark:bg-slate-800" /></td>
-                      <td className="py-2 text-right tabular-nums text-slate-400">{l.gstRate}%</td>
-                      <td className="py-2 text-right font-medium tabular-nums">{inr(l.price * l.qty - l.discount)}</td>
+                      <td className="py-2 text-right tabular-nums">
+                        {gstMode === "none" ? (
+                          <span className="text-slate-400">0%</span>
+                        ) : (
+                          <input
+                            type="number"
+                            min={0}
+                            max={28}
+                            value={l.gstRate}
+                            onChange={(e) => update(l.productId, { gstRate: Number(e.target.value) })}
+                            className="w-14 rounded border border-slate-200 px-1.5 py-1 text-right text-sm dark:border-slate-700 dark:bg-slate-800"
+                          />
+                        )}
+                      </td>
+                      <td className="py-2 text-right font-medium tabular-nums">
+                        {inr(
+                          gstMode === "exclusive"
+                            ? (l.price * l.qty - l.discount) * (1 + (Number(l.gstRate) || 0) / 100)
+                            : l.price * l.qty - l.discount
+                        )}
+                      </td>
                       <td className="py-2 text-right"><button onClick={() => setLines(lines.filter((x) => x.productId !== l.productId))} className="text-rose-500"><Trash2 className="h-4 w-4" /></button></td>
                     </tr>
                   ))}
@@ -904,8 +948,34 @@ export default function ManualOrderEntry() {
           </Card>
 
           <Card className="p-5">
-            <h3 className="mb-3 flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-white"><ShoppingCart className="h-4 w-4" /> Summary</h3>
-            <div className="mb-3">
+            <h3 className="mb-3 flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-white"><ShoppingCart className="h-4 w-4" /> Summary &amp; GST Billing</h3>
+            <div className="mb-3 space-y-2.5">
+              <Field label="Billing / GST Mode">
+                <Select value={gstMode} onChange={(e) => setGstMode(e.target.value as GstMode)}>
+                  <option value="exclusive">Add GST on top (+% on SP)</option>
+                  <option value="inclusive">GST Included in SP (Zepto style)</option>
+                  <option value="none">Non-GST Bill (No GST)</option>
+                </Select>
+              </Field>
+              {gstMode !== "none" && (
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <Field label="Buyer GSTIN (optional)">
+                    <Input
+                      value={customerGstin}
+                      onChange={(e) => setCustomerGstin(e.target.value.toUpperCase())}
+                      placeholder={selectedSalon?.gstin || "27XXXXX..."}
+                    />
+                  </Field>
+                  <Field label="Place of Supply">
+                    <Select value={placeOfSupply} onChange={(e) => setPlaceOfSupply(e.target.value)}>
+                      <option value="">{effectivePlaceOfSupply}</option>
+                      {INDIAN_STATES_LIST.map((st) => (
+                        <option key={st.code} value={st.label}>{st.label}</option>
+                      ))}
+                    </Select>
+                  </Field>
+                </div>
+              )}
               <Field label="Delivery Charge (₹)">
                 <Input
                   type="number"
@@ -918,9 +988,18 @@ export default function ManualOrderEntry() {
               </Field>
             </div>
             <div className="space-y-1.5 text-sm">
-              <Row k="Subtotal" v={inr(totals.subtotal)} />
+              <Row k={gstMode === "inclusive" ? "Taxable Value" : "Subtotal"} v={inr(totals.subtotal)} />
               {totals.discountTotal > 0 && <Row k="Discount" v={`- ${inr(totals.discountTotal)}`} />}
-              <Row k="GST" v={inr(totals.gstTotal)} />
+              {gstMode === "none" ? (
+                <Row k="GST" v="₹0.00 (Non-GST)" />
+              ) : effectiveTaxType === "igst" ? (
+                <Row k="IGST" v={inr(totals.gstTotal)} />
+              ) : (
+                <>
+                  <Row k="CGST" v={inr(totals.gstTotal / 2)} />
+                  <Row k="SGST" v={inr(totals.gstTotal / 2)} />
+                </>
+              )}
               {deliveryCharge > 0 && <Row k="Delivery Charges" v={inr(deliveryCharge)} />}
               <div className="border-t border-slate-200 pt-1.5 dark:border-slate-700"><Row k="Total" v={inr(totals.total)} bold /></div>
               <Row k="Est. profit" v={`${inr(totals.profit)} ${totals.subtotal > 0 ? `(${((totals.profit / totals.subtotal) * 100).toFixed(1)}%)` : ""}`} accent="text-emerald-600" />

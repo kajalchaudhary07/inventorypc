@@ -3,18 +3,11 @@ import { useSearchParams } from "react-router-dom";
 import { Package, Search, Plus, ChevronDown, ChevronRight, Trash2, Pencil, FileDown, X, Eye } from "lucide-react";
 import toast from "react-hot-toast";
 import { useDataStore } from "@/store/dataStore";
-import { saveInventoryProduct, deleteInventoryProduct, updateProductField, updateInventoryProductField, updateVariantField } from "@/services/data";
+import { saveInventoryProduct, deleteInventoryProduct, updateInventoryProductField, updateVariantField } from "@/services/data";
 import { deleteToBin } from "@/services/recycleBin";
 import { Button, Card, PageHeader, Input } from "@/components/ui/primitives";
 import { Modal } from "@/components/ui/Modal";
 import { uid, exportCsv } from "@/lib/utils";
-import {
-  getProductOverride,
-  saveProductOverride,
-  getMergedProducts,
-  mergeProductWithOverrides,
-  type ProductOverride
-} from "@/services/productOverrides";
 import { mergeOrders } from "@/services/orderMerger";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -43,6 +36,7 @@ function InlineEditCell({
   prefix = "₹",
   suffix = "",
   isAdmin,
+  readOnly = false,
 }: {
   productId: string;
   variantId?: string;
@@ -52,6 +46,7 @@ function InlineEditCell({
   prefix?: string;
   suffix?: string;
   isAdmin: boolean;
+  readOnly?: boolean;
 }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
@@ -71,14 +66,21 @@ function InlineEditCell({
       setSaving(true);
       try {
         if (variantId) await updateVariantField(productId, variantId, field, num, variantName);
-        else if (isAdmin) await updateProductField(productId, field, num);
-        else await updateInventoryProductField(productId, field, num);
+        else if (!isAdmin) await updateInventoryProductField(productId, field, num);
       } finally {
         setSaving(false);
       }
     }
     setEditing(false);
   };
+
+  if (readOnly) {
+    return (
+      <span className={value != null ? "font-medium" : "text-slate-300 italic text-xs"}>
+        {value != null ? `${prefix}${Number(value).toLocaleString("en-IN")}${suffix}` : "—"}
+      </span>
+    );
+  }
 
   if (editing) {
     return (
@@ -112,157 +114,9 @@ function InlineEditCell({
 
 // ─── Edit App Product Modal ──────────────────────────────────────────────────
 
-interface EditAppProductForm {
-  costPrice: string;
-  sellingPrice: string;
-  stock: string;
-  reorderLevel: string;
-}
-
-function EditAppProductModal({
-  open,
-  onClose,
-  product,
-}: {
-  open: boolean;
-  onClose: () => void;
-  product: AnyRecord | null;
-}) {
-  const [saving, setSaving] = useState(false);
-  const [form, setForm] = useState<EditAppProductForm>({
-    costPrice: "",
-    sellingPrice: "",
-    stock: "",
-    reorderLevel: "",
-  });
-
-  const hasVariants = Boolean(product?.variants && Array.isArray(product.variants) && product.variants.length > 0);
-  const totalVariantStock = product ? getProductTotalStock(product) : 0;
-
-  useEffect(() => {
-    if (product && open) {
-      const override = getProductOverride(product.id);
-      // Merge override with original product to show current values
-      const merged = mergeProductWithOverrides(product, override);
-      setForm({
-        costPrice: merged.costPrice != null ? String(merged.costPrice) : "",
-        sellingPrice: (merged.sellingPrice ?? merged.price) != null ? String(merged.sellingPrice ?? merged.price) : "",
-        stock: hasVariants ? String(totalVariantStock) : (merged.stock != null ? String(merged.stock) : ""),
-        reorderLevel: merged.reorderLevel != null ? String(merged.reorderLevel) : "",
-      });
-    }
-  }, [product, open, hasVariants, totalVariantStock]);
-
-  const handleSave = async () => {
-    if (!product) return;
-    setSaving(true);
-    try {
-      const costNum = form.costPrice !== "" ? Number(form.costPrice) : undefined;
-      const spNum = form.sellingPrice !== "" ? Number(form.sellingPrice) : undefined;
-      const stockNum = !hasVariants && form.stock !== "" ? Number(form.stock) : undefined;
-      const reorderNum = form.reorderLevel !== "" ? Number(form.reorderLevel) : undefined;
-
-      // Save overrides to localStorage
-      const override: ProductOverride = {
-        costPrice: costNum,
-        sellingPrice: spNum,
-        stock: stockNum,
-        reorderLevel: reorderNum,
-      };
-      saveProductOverride(product.id, override);
-
-      // Also persist changes to Firestore backend
-      if (costNum !== undefined) await updateProductField(product.id, "costPrice", costNum);
-      if (spNum !== undefined) await updateProductField(product.id, "sellingPrice", spNum);
-      if (stockNum !== undefined) await updateProductField(product.id, "stock", stockNum);
-      if (reorderNum !== undefined) await updateProductField(product.id, "reorderLevel", reorderNum);
-
-      toast.success("Product updated");
-      onClose();
-    } catch (err) {
-      console.error("Save failed:", err);
-      toast.error("Failed to save");
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  if (!product) return null;
-
-  return (
-    <Modal
-      open={open}
-      onClose={onClose}
-      title={`Edit: ${product.name}`}
-      footer={
-        <>
-          <Button variant="ghost" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button onClick={handleSave} disabled={saving}>
-            {saving ? "Saving..." : "Save Changes"}
-          </Button>
-        </>
-      }
-    >
-      <div className="p-5 grid grid-cols-1 gap-4 sm:grid-cols-2">
-        <div>
-          <div className="mb-1 text-xs font-medium text-slate-600">Cost Price (₹)</div>
-          <Input
-            type="number"
-            step="0.01"
-            value={form.costPrice}
-            onChange={(e) => setForm({ ...form, costPrice: e.target.value })}
-            placeholder="Your purchase cost"
-          />
-        </div>
-        <div>
-          <div className="mb-1 text-xs font-medium text-slate-600">Selling Price / SP (₹)</div>
-          <Input
-            type="number"
-            step="0.01"
-            value={form.sellingPrice}
-            onChange={(e) => setForm({ ...form, sellingPrice: e.target.value })}
-            placeholder="Price you sell at"
-          />
-        </div>
-        <div>
-          <div className="mb-1 text-xs font-medium text-slate-600">Stock Qty</div>
-          <Input
-            type="number"
-            value={form.stock}
-            onChange={(e) => setForm({ ...form, stock: e.target.value })}
-            placeholder={hasVariants ? String(totalVariantStock) : "Current stock quantity"}
-            disabled={hasVariants}
-          />
-          {hasVariants && (
-            <p className="mt-1 text-[11px] text-blue-600">
-              Calculated from {product.variants.length} variants. Click stock values in the variants table below to edit each shade.
-            </p>
-          )}
-        </div>
-        <div>
-          <div className="mb-1 text-xs font-medium text-slate-600">Reorder Level</div>
-          <Input
-            type="number"
-            value={form.reorderLevel}
-            onChange={(e) => setForm({ ...form, reorderLevel: e.target.value })}
-            placeholder="Trigger level for low stock"
-          />
-        </div>
-        <div className="sm:col-span-2 rounded-lg bg-blue-50 border border-blue-200 px-4 py-2 text-xs text-blue-800">
-          ℹ️ Changes are saved locally and synced to backend.
-        </div>
-      </div>
-    </Modal>
-  );
-}
-
-// ─── Manual Product Modal (Add + Edit) ───────────────────────────────────────
-
 const EMPTY_FORM = {
   name: "", sku: "", category: "", brand: "", unit: "pcs",
-  costPrice: "", sellingPrice: "", mrp: "", stock: "", reorderLevel: "", barcode: "", notes: "",
+  costPrice: "", sellingPrice: "", mrp: "", gstRate: "18", hsnCode: "", stock: "", reorderLevel: "", barcode: "", notes: "",
 };
 
 function toForm(p: AnyRecord) {
@@ -275,6 +129,8 @@ function toForm(p: AnyRecord) {
     costPrice: p.costPrice != null ? String(p.costPrice) : "",
     sellingPrice: p.sellingPrice != null ? String(p.sellingPrice) : "",
     mrp: p.mrp != null ? String(p.mrp) : "",
+    gstRate: p.gstRate != null ? String(p.gstRate) : "18",
+    hsnCode: p.hsnCode || "",
     stock: p.stock != null ? String(p.stock) : "",
     reorderLevel: p.reorderLevel != null ? String(p.reorderLevel) : "",
     barcode: p.barcode || "",
@@ -312,6 +168,8 @@ function ManualProductModal({
         costPrice: form.costPrice ? Number(form.costPrice) : undefined,
         sellingPrice: form.sellingPrice ? Number(form.sellingPrice) : undefined,
         mrp: form.mrp ? Number(form.mrp) : undefined,
+        gstRate: form.gstRate !== "" ? Number(form.gstRate) : 18,
+        hsnCode: form.hsnCode.trim() || undefined,
         stock: form.stock !== "" ? Number(form.stock) : 0,
         reorderLevel: form.reorderLevel !== "" ? Number(form.reorderLevel) : 0,
         barcode: form.barcode.trim() || undefined,
@@ -393,6 +251,19 @@ function ManualProductModal({
           <div className="mb-1 text-xs font-medium text-slate-600">MRP (₹)</div>
           <Input type="number" value={form.mrp} onChange={(e) => set("mrp", e.target.value)} placeholder="Maximum Retail Price" />
         </div>
+        <div>
+          <div className="mb-1 text-xs font-medium text-slate-600">GST Rate (%)</div>
+          <select value={form.gstRate} onChange={(e) => set("gstRate", e.target.value)}
+            className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-slate-900">
+            {[0, 5, 12, 18, 28].map((r) => (
+              <option key={r} value={String(r)}>{r}% GST</option>
+            ))}
+          </select>
+        </div>
+        <div>
+          <div className="mb-1 text-xs font-medium text-slate-600">HSN / SAC Code</div>
+          <Input value={form.hsnCode} onChange={(e) => set("hsnCode", e.target.value)} placeholder="e.g. 33059040" />
+        </div>
         <div className="sm:col-span-2">
           <div className="mb-1 text-xs font-medium text-slate-600">Notes</div>
           <Input value={form.notes} onChange={(e) => set("notes", e.target.value)} placeholder="Optional internal notes" />
@@ -415,12 +286,14 @@ function VariantRows({
   parentCost,
   parentPrice,
   showDelete,
+  readOnly = false,
 }: {
   productId: string;
   variants: AnyRecord[];
   parentCost?: number | null;
   parentPrice?: number | null;
   showDelete?: boolean;
+  readOnly?: boolean;
 }) {
   if (!variants || variants.length === 0) return null;
   return (
@@ -455,22 +328,22 @@ function VariantRows({
             </td>
             <td className="px-6 py-2 text-xs text-slate-400">-</td>
             <td className="px-6 py-2 text-xs text-slate-400">
-              <InlineEditCell productId={productId} variantId={v.id} variantName={variantLabel} field="costPrice" value={v.costPrice ?? v.cost ?? null} isAdmin />
+              <InlineEditCell productId={productId} variantId={v.id} variantName={variantLabel} field="costPrice" value={v.costPrice ?? v.cost ?? null} isAdmin readOnly={readOnly} />
             </td>
             <td className="px-6 py-2 text-xs font-medium">
-              <InlineEditCell productId={productId} variantId={v.id} variantName={variantLabel} field="price" value={v.price ?? v.sellingPrice ?? null} isAdmin />
+              <InlineEditCell productId={productId} variantId={v.id} variantName={variantLabel} field="price" value={v.price ?? v.sellingPrice ?? null} isAdmin readOnly={readOnly} />
             </td>
             <td className="px-6 py-2 text-xs text-slate-400">
-              <InlineEditCell productId={productId} variantId={v.id} variantName={variantLabel} field="gstRate" value={v.gstRate ?? 0} prefix="" suffix="%" isAdmin />
+              <InlineEditCell productId={productId} variantId={v.id} variantName={variantLabel} field="gstRate" value={v.gstRate ?? 0} prefix="" suffix="%" isAdmin readOnly={readOnly} />
             </td>
             <td className="px-6 py-2 text-xs">
               {marginDisplay}
             </td>
             <td className="px-6 py-2 text-xs text-slate-500">
-              <InlineEditCell productId={productId} variantId={v.id} variantName={variantLabel} field="mrp" value={v.originalPrice ?? v.mrp ?? null} isAdmin />
+              <InlineEditCell productId={productId} variantId={v.id} variantName={variantLabel} field="mrp" value={v.originalPrice ?? v.mrp ?? null} isAdmin readOnly={readOnly} />
             </td>
             <td className="px-6 py-2 text-center text-xs">
-              <InlineEditCell productId={productId} variantId={v.id} variantName={variantLabel} field="stock" value={v.stock ?? null} prefix="" isAdmin />
+              <InlineEditCell productId={productId} variantId={v.id} variantName={variantLabel} field="stock" value={v.stock ?? null} prefix="" isAdmin readOnly={readOnly} />
             </td>
             <td className="px-4 py-2" />
           </tr>
@@ -496,12 +369,10 @@ export default function AppProductsPage() {
 
   const [search, setSearch] = useState<string>(initialFilters.search || "");
   const [showModal, setShowModal] = useState(false);
-  const [showEditAppProductModal, setShowEditAppProductModal] = useState(false);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [activeTab, setActiveTab] = useState<"admin" | "manual">(initialFilters.activeTab || "admin");
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [editingProduct, setEditingProduct] = useState<AnyRecord | null>(null);
-  const [editingAppProduct, setEditingAppProduct] = useState<AnyRecord | null>(null);
   const [catFilter, setCatFilter] = useState<string>(initialFilters.catFilter || "all");
   const [stockFilter, setStockFilter] = useState<string>(initialFilters.stockFilter || "all");
   const [selectedDetailProduct, setSelectedDetailProduct] = useState<AnyRecord | null>(null);
@@ -546,10 +417,8 @@ export default function AppProductsPage() {
   const adminOrders = useMemo(() => rawAdminOrders.filter((o: any) => o.isDeleted !== true), [rawAdminOrders]);
   const rawSalesOrders = useDataStore((state: any) => state.salesOrders || []) as AnyRecord[];
 
-  // Merge admin products with localStorage overrides
-  const mergedAdminProducts = useMemo(() => getMergedProducts(adminProducts), [adminProducts]);
-
-  const products = activeTab === "admin" ? mergedAdminProducts : inventoryProducts;
+  // App products are owned by the admin dashboard and shown here read-only.
+  const products = activeTab === "admin" ? adminProducts : inventoryProducts;
 
   const frequencies = useMemo(() => {
     if (!selectedDetailProduct) return { week: 0, month: 0, year: 0, hasAnySales: false };
@@ -665,16 +534,11 @@ export default function AppProductsPage() {
     setEditingProduct(null);
   };
 
-  const closeEditAppProductModal = () => {
-    setShowEditAppProductModal(false);
-    setEditingAppProduct(null);
-  };
-
   return (
     <>
       <PageHeader
         title="Products"
-        subtitle={activeTab === "admin" ? "Click Cost, SP, or Stock to edit inline — saves to browser locally. Click Edit icon for more fields" : "Inventory-only products (not visible in PureCuts app)"}
+        subtitle={activeTab === "admin" ? "App products are read-only here and managed in the admin dashboard" : "Inventory-only products (not visible in PureCuts app)"}
         actions={
           <>
             <Button variant="secondary" onClick={handleExport} className="flex items-center gap-2">
@@ -805,6 +669,7 @@ export default function AppProductsPage() {
                             field="costPrice"
                             value={product.costPrice ?? null}
                             isAdmin={activeTab === "admin"}
+                            readOnly={activeTab === "admin"}
                           />
                         </td>
                         <td className="px-6 py-3">
@@ -813,6 +678,7 @@ export default function AppProductsPage() {
                             field={activeTab === "admin" ? "price" : "sellingPrice"}
                             value={product.price ?? product.sellingPrice ?? null}
                             isAdmin={activeTab === "admin"}
+                            readOnly={activeTab === "admin"}
                           />
                         </td>
                         <td className="px-6 py-3">
@@ -823,6 +689,7 @@ export default function AppProductsPage() {
                             prefix=""
                             suffix="%"
                             isAdmin={activeTab === "admin"}
+                            readOnly={activeTab === "admin"}
                           />
                         </td>
                         <td className="px-6 py-3 text-sm">
@@ -884,6 +751,7 @@ export default function AppProductsPage() {
                               value={product.stock ?? 0}
                               prefix=""
                               isAdmin={activeTab === "admin"}
+                              readOnly={activeTab === "admin"}
                             />
                           )}
                         </td>
@@ -917,11 +785,6 @@ export default function AppProductsPage() {
                                 className="p-1 text-slate-400 hover:text-blue-600 transition" title="Detail">
                                 <Eye size={13} />
                               </button>
-                              <button
-                                onClick={(e) => { e.stopPropagation(); setEditingAppProduct(product); setShowEditAppProductModal(true); }}
-                                className="p-1 text-slate-400 hover:text-blue-600 transition" title="Edit">
-                                <Pencil size={13} />
-                              </button>
                             </div>
                           </td>
                         )}
@@ -933,6 +796,7 @@ export default function AppProductsPage() {
                           parentCost={product.costPrice}
                           parentPrice={product.price ?? product.sellingPrice}
                           showDelete={activeTab === "manual"}
+                          readOnly={activeTab === "admin"}
                         />
                       )}
                     </>
@@ -946,7 +810,7 @@ export default function AppProductsPage() {
 
       {activeTab === "admin" && (
         <div className="mt-4 p-3 bg-blue-50 border border-blue-200 rounded-lg text-xs text-blue-800">
-          📌 <strong>Inline editing:</strong> Click Cost, SP, or Stock values to edit. Click the pencil icon for more fields. Changes save locally to your browser.
+          📌 <strong>Read-only:</strong> App products (price, MRP, GST, stock) are managed in the admin dashboard. Changes there appear here automatically.
         </div>
       )}
 
@@ -954,12 +818,6 @@ export default function AppProductsPage() {
         open={showModal}
         onClose={() => { setShowModal(false); setEditingProduct(null); }}
         editing={editingProduct}
-      />
-
-      <EditAppProductModal
-        open={showEditAppProductModal}
-        onClose={closeEditAppProductModal}
-        product={editingAppProduct}
       />
 
       <ProductDetailModal

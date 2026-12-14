@@ -19,6 +19,7 @@ export interface Product {
   sellingPrice: number; // What we're selling for
   originalPrice?: number; // MRP from ecommerce (for reference)
   gstRate: number; // %
+  hsnCode?: string; // HSN/SAC code for GST invoice
   barcode?: string;
   vendorId?: string;
   vendorName?: string;
@@ -76,11 +77,16 @@ export interface Vendor {
   createdAt: number;
 }
 
+export type GstMode = "none" | "exclusive" | "inclusive";
+export type GstTaxType = "cgst_sgst" | "igst";
+
 export interface OrderLine {
   productId: string;
   name: string; // editable per-invoice display name (does not change product master)
   description?: string; // optional per-line description shown on the invoice
   sku: string;
+  hsnCode?: string; // HSN/SAC code for GST tax invoice
+  mrp?: number; // unit MRP/RSP for reference on tax invoice
   qty: number;
   price: number; // unit selling price
   cost: number; // unit cost (for profit)
@@ -140,6 +146,12 @@ export interface SalesOrder {
   expectedDelivery?: number; // admin-entered expected delivery date (timestamp)
   deliveryEnabled?: boolean; // explicit flag to enable/disable delivery charges and address details
   detailFields?: DetailFieldsConfig; // saved UI toggles for invoice printing/sharing
+  // GST Tax Invoice fields (all optional for backward compatibility)
+  gstMode?: GstMode; // "none" = no GST bill, "exclusive" = SP + GST, "inclusive" = GST inside SP (Zepto style)
+  gstType?: GstTaxType; // "cgst_sgst" (intra-state) or "igst" (inter-state)
+  customerGstin?: string; // Buyer GSTIN (optional for B2B)
+  placeOfSupply?: string; // e.g. "MAHARASHTRA (27)"
+  gstInvoiceNo?: string; // Optional dedicated GST invoice number
   // Emergency delivery fields (Express 2h SLA)
   deliveryType?: "standard" | "emergency";
   isEmergency?: boolean;
@@ -212,6 +224,7 @@ export interface AppSettings {
   companyGstin: string;
   defaultGst: number;
   invoicePrefix: string;
+  gstInvoicePrefix?: string;
   currencySymbol: string;
   enableBarcode: boolean;
   lowStockNotifications: boolean;
@@ -246,6 +259,8 @@ export interface InvoiceMetadata {
   contactNumber?: string;
   salonName?: string;
   salonAddress?: string;
+  customerGstin?: string;
+  placeOfSupply?: string;
   placementDateTime?: string;
   previousBalance?: number;
 }

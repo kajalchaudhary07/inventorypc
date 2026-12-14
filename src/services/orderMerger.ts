@@ -3,7 +3,7 @@
  * Frontend-only merger for orders and salesOrders.
  * Merges e-commerce/retail orders (orders) with inventory overrides (salesOrders).
  */
-import { lineProfit } from "@/lib/calc";
+import { lineProfit, orderTotals } from "@/lib/calc";
 
 const toMs = (ts: any): number => {
   if (!ts) return 0;
@@ -29,6 +29,7 @@ const normalizeLines = (rawItems: any[]) => {
     productId: item.productId || item.id || "",
     name: item.name || item.title || item.productName || "",
     sku: item.sku || item.productId || "",
+    hsnCode: item.hsnCode || item.hsn || "",
     qty: Number(item.quantity ?? item.qty ?? 1) || 1,
     price: Number(item.price ?? item.unitPrice ?? 0),
     cost: Number(item.cost ?? item.costPrice ?? item.cost ?? 0),
@@ -160,8 +161,10 @@ export const mergeOrders = (
     const existing = map.get(o.id);
     const rawItems = Array.isArray(o.items) ? o.items : Array.isArray(o.lines) ? o.lines : [];
     const lines = rawItems.length > 0 ? normalizeLines(rawItems) : existing ? existing.lines : [];
-    const subtotal = lines.reduce((sum: number, l: any) => sum + l.price * l.qty, 0);
-    const profit = lines.reduce((sum: number, l: any) => sum + lineProfit(l), 0);
+    const gstMode = o.gstMode || existing?.gstMode || "exclusive";
+    const mergedTotals = orderTotals(lines, o.extraCharges || existing?.extraCharges || [], gstMode);
+    const subtotal = o.subtotal !== undefined && o.gstMode ? Number(o.subtotal) : mergedTotals.subtotal;
+    const profit = o.profit !== undefined && o.gstMode ? Number(o.profit) : mergedTotals.profit;
     const { ownerName, ownerPhone, resolvedSalonName, customerName } = resolveOrderNames(o);
 
     // Capitalize status & payment status

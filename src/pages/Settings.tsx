@@ -57,6 +57,7 @@ export default function Settings() {
           <div className="space-y-4">
             <Field label="Default GST rate (%)"><Input type="number" value={settings.defaultGst} onChange={(e) => setSettings({ defaultGst: Number(e.target.value) })} /></Field>
             <Field label="Invoice prefix"><Input value={settings.invoicePrefix} onChange={(e) => setSettings({ invoicePrefix: e.target.value })} /></Field>
+            <Field label="GST Tax Invoice prefix (optional)"><Input value={settings.gstInvoicePrefix || ""} onChange={(e) => setSettings({ gstInvoicePrefix: e.target.value })} placeholder="Leave blank to use regular prefix" /></Field>
           </div>
         </Card>
 

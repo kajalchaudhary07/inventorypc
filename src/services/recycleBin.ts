@@ -121,6 +121,10 @@ export const deleteToBin = async (
   data: any,
   collectionName: string
 ) => {
+  if (type === "product") {
+    console.warn("[locked] Ignored recycle-bin write on `products`. App products are managed in the admin dashboard.");
+    return;
+  }
   // 1. Add to localStorage bin for local/offline fallback
   const items = getBinItems();
   const newItem: BinItem = {
@@ -172,6 +176,10 @@ export const deleteToBin = async (
 };
 
 export const restoreFromBin = async (item: BinItem) => {
+  if (item.type === "product") {
+    console.warn("[locked] Ignored restore on `products`. App products are managed in the admin dashboard.");
+    return;
+  }
   const collectionMap: Record<BinItem["type"], string> = {
     salon: "salons",
     app_customer: "users",
@@ -242,7 +250,7 @@ export const deletePermanently = async (id: string, type: BinItem["type"]) => {
   let isHardDelete = false;
 
   // 1. Permanently delete from Firestore if db is configured
-  if (db) {
+  if (db && type !== "product") {
     try {
       if (type === "sales_order") {
         const state = useDataStore.getState() as any;

@@ -52,7 +52,8 @@ import {
   getOrderPaymentInfo,
 } from "@/lib/utils";
 import { lineGst, lineNet, lineProfit, orderTotals } from "@/lib/calc";
-import { printInvoice, shareInvoiceWhatsapp } from "@/lib/invoice";
+import { printInvoice, printGstInvoice, shareInvoiceWhatsapp } from "@/lib/invoice";
+import { INDIAN_STATES_LIST, detectTaxType, resolvePlaceOfSupply } from "@/lib/gst";
 import {
   paymentReminderDraft,
   orderUpdateDraft,
@@ -67,6 +68,8 @@ import type {
   SalesStatus,
   DetailFieldsConfig,
   InvoiceMetadata,
+  GstMode,
+  GstTaxType,
 } from "@/types";
 import { mergeOrders } from "@/services/orderMerger";
 
@@ -166,6 +169,11 @@ const [deliveryType, setDeliveryType] = useState<"normal" | "emergency">(
   const [variantPickerProduct, setVariantPickerProduct] = useState<any | null>(
     null,
   );
+  const [gstMode, setGstMode] = useState<GstMode>("exclusive");
+  const [gstType, setGstType] = useState<GstTaxType>("cgst_sgst");
+  const [customerGstin, setCustomerGstin] = useState("");
+  const [placeOfSupply, setPlaceOfSupply] = useState("");
+  const [gstInvoiceNo, setGstInvoiceNo] = useState("");
   const [detailFields, setDetailFields] = useState<DetailFieldsConfig>({
     amountPaid: false,
     amountToBePaid: false,
@@ -193,6 +201,11 @@ const [deliveryType, setDeliveryType] = useState<"normal" | "emergency">(
       setSearch("");
       setQuickAdd(false);
       setVariantPickerProduct(null);
+      setGstMode("exclusive");
+      setGstType("cgst_sgst");
+      setCustomerGstin("");
+      setPlaceOfSupply("");
+      setGstInvoiceNo("");
       setDetailFields({
         amountPaid: false,
         amountToBePaid: false,
@@ -290,6 +303,24 @@ setEmergencyDeliveryAmount(
 
 setDeliveryAmount(initialDeliveryAmount);
       setNote(order.invoiceNote ?? "");
+      const initialGstMode: GstMode =
+        order.gstMode ?? ((order.gstTotal || 0) === 0 ? "none" : "exclusive");
+      setGstMode(initialGstMode);
+      setGstType(order.gstType ?? "cgst_sgst");
+      const matchedSalon = salons.find(
+        (s: any) =>
+          s.id === (order.salonId || order.customerId || order.userId || order.uid || ""),
+      );
+      setCustomerGstin(order.customerGstin || matchedSalon?.gstin || "");
+      setPlaceOfSupply(
+        order.placeOfSupply ||
+          resolvePlaceOfSupply(
+            matchedSalon?.region,
+            order.customerGstin || matchedSalon?.gstin,
+            settings.companyState,
+          ),
+      );
+      setGstInvoiceNo(order.gstInvoiceNo || "");
       setEditing(false);
       setAskSave(false);
       setSaving(false);
@@ -322,9 +353,11 @@ setDeliveryAmount(initialDeliveryAmount);
       ? [{ id: "delivery", label: "Delivery Charges", amount: deliveryAmount }]
       : []),
   ];
-  const totals = orderTotals(lines, activeCharges);
+  const totals = orderTotals(lines, activeCharges, gstMode);
 
   const originalExtraCharges = order.extraCharges ?? [];
+  const defaultOrderGstMode: GstMode =
+    order.gstMode ?? ((order.gstTotal || 0) === 0 ? "none" : "exclusive");
  const dirty =
   JSON.stringify(lines) !== JSON.stringify(order.lines) ||
   JSON.stringify(activeCharges) !== JSON.stringify(originalExtraCharges) ||
@@ -340,6 +373,11 @@ setDeliveryAmount(initialDeliveryAmount);
         ? "emergency"
         : "normal"
     ) ||
+  gstMode !== defaultOrderGstMode ||
+  gstType !== (order.gstType ?? "cgst_sgst") ||
+  customerGstin !== (order.customerGstin || "") ||
+  placeOfSupply !== (order.placeOfSupply || "") ||
+  gstInvoiceNo !== (order.gstInvoiceNo || "") ||
 
   JSON.stringify(detailFields) !==
     JSON.stringify(
@@ -393,7 +431,9 @@ setDeliveryAmount(initialDeliveryAmount);
     const sku = v?.sku || p.sku || "";
     const price = Number(v?.price ?? p.sellingPrice ?? p.price ?? 0);
     const cost = Number(v?.costPrice ?? v?.cost ?? p.costPrice ?? 0);
-    const gstRate = Number(v?.gstRate ?? p.gstRate ?? 18);
+    const rawGst = Number(v?.gstRate ?? p.gstRate ?? 0);
+    const gstRate = rawGst > 0 ? rawGst : (Number(settings.defaultGst) || 18);
+    const hsnCode = p.hsnCode || "";
     const mrp = Number(
       v?.originalPrice ?? v?.mrp ?? p.originalPrice ?? p.mrp ?? price,
     );
@@ -404,6 +444,7 @@ setDeliveryAmount(initialDeliveryAmount);
         productId: lineId,
         name,
         sku,
+        hsnCode,
         qty: 1,
         price,
         cost,
@@ -582,6 +623,11 @@ setDeliveryType(
 );
 
 setNote(order.invoiceNote ?? "");
+    setGstMode(order.gstMode ?? ((order.gstTotal || 0) === 0 ? "none" : "exclusive"));
+    setGstType(order.gstType ?? "cgst_sgst");
+    setCustomerGstin(order.customerGstin || "");
+    setPlaceOfSupply(order.placeOfSupply || "");
+    setGstInvoiceNo(order.gstInvoiceNo || "");
     setEditing(false);
   };
 
@@ -594,6 +640,11 @@ setNote(order.invoiceNote ?? "");
   deliveryEnabled,
   detailFields,
   invoiceNote: note,
+  gstMode,
+  gstType,
+  customerGstin: customerGstin.trim().toUpperCase(),
+  placeOfSupply,
+  gstInvoiceNo: gstInvoiceNo.trim(),
 
   deliveryType:
     deliveryType === "emergency" ? "emergency" : "standard",
@@ -703,11 +754,19 @@ setNote(order.invoiceNote ?? "");
   };
   const placementDateTime = formatExactDateTime(order.createdAt);
 
+  const resolvedPlace = resolvePlaceOfSupply(
+    placeOfSupply || salonObj?.region,
+    customerGstin || salonObj?.gstin,
+    settings.companyState,
+  );
   const metadata: InvoiceMetadata = {
     ownerName,
     ownerPhone,
     salonName,
     salonAddress,
+    customerGstin:
+      (customerGstin || salonObj?.gstin || "").trim().toUpperCase() || undefined,
+    placeOfSupply: resolvedPlace,
     placementDateTime,
     previousBalance,
   };
@@ -727,6 +786,11 @@ setNote(order.invoiceNote ?? "");
     lines,
     extraCharges: activeCharges,
     invoiceNote: note,
+    gstMode,
+    gstType,
+    customerGstin: (customerGstin || "").trim().toUpperCase() || undefined,
+    placeOfSupply: resolvedPlace,
+    gstInvoiceNo: gstInvoiceNo.trim() || undefined,
     ...totals,
   };
   const { billAmount, amountPaid, balanceAmount, statusText, statusColor } =
@@ -796,11 +860,19 @@ setNote(order.invoiceNote ?? "");
               <MessageCircle className="h-4 w-4" /> WhatsApp
             </Button>
             <Button
+              variant="secondary"
               onClick={() =>
                 printInvoice(workingOrder, settings, detailFields, metadata)
               }
             >
               <Printer className="h-4 w-4" /> Print / PDF
+            </Button>
+            <Button
+              onClick={() =>
+                printGstInvoice(workingOrder, settings, detailFields, metadata)
+              }
+            >
+              <FileText className="h-4 w-4" /> Print GST Invoice
             </Button>
           </>
         )
@@ -812,7 +884,11 @@ setNote(order.invoiceNote ?? "");
             <div className="text-base font-bold text-slate-900 dark:text-white">
               {settings.companyName}
             </div>
-            <div className="text-xs text-slate-400">GST Invoice</div>
+            <div className="text-xs text-slate-400">
+              {gstMode === "none"
+                ? "Non-GST Invoice"
+                : `Tax Invoice (${gstMode === "inclusive" ? "GST Included" : "Add GST"} · ${gstType === "igst" ? "IGST" : "CGST + SGST"})`}
+            </div>
           </div>
           <div className="text-right text-xs text-slate-500">
             <div>
@@ -836,10 +912,20 @@ setNote(order.invoiceNote ?? "");
           <div className="text-xs text-slate-600 dark:text-slate-300">
             Address: {metadata.salonAddress}
           </div>
-          {detailFields.placeOfSupply && (
+          {metadata.customerGstin && (
+            <div className="text-xs text-slate-600 dark:text-slate-300">
+              Buyer GSTIN:{" "}
+              <span className="font-mono font-medium">
+                {metadata.customerGstin}
+              </span>
+            </div>
+          )}
+          {(detailFields.placeOfSupply || gstMode !== "none") && (
             <div className="text-xs text-slate-600 dark:text-slate-300">
               Place of Supply:{" "}
-              {settings.companyState.split(",")[0] || "Maharashtra"}
+              {metadata.placeOfSupply ||
+                settings.companyState.split(",")[0] ||
+                "Maharashtra"}
             </div>
           )}
           {(detailFields.source || detailFields.paymentStatus) && (
@@ -866,6 +952,115 @@ setNote(order.invoiceNote ?? "");
             and GST apply to this invoice only — they don't change the product
             master (unless you choose to on save). Cost is used for profit and
             never printed.
+          </div>
+        )}
+
+        {editing && (
+          <div className="rounded-lg border border-indigo-200 bg-indigo-50/50 p-3 dark:border-indigo-900 dark:bg-indigo-950/30 space-y-3">
+            <div className="text-xs font-semibold uppercase tracking-wide text-indigo-700 dark:text-indigo-300">
+              GST Tax Invoice Settings
+            </div>
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+              <Labeled label="GST Calculation Mode">
+                <Select
+                  value={gstMode}
+                  onChange={(e) => {
+                    const nextMode = e.target.value as GstMode;
+                    setGstMode(nextMode);
+                    if (nextMode !== "none") {
+                      const def = Number(settings.defaultGst) || 18;
+                      setLines((prev) =>
+                        prev.map((l) =>
+                          Number(l.gstRate) > 0 ? l : { ...l, gstRate: def },
+                        ),
+                      );
+                    }
+                  }}
+                >
+                  <option value="none">Non-GST (No GST added)</option>
+                  <option value="exclusive">Add GST (+% on SP)</option>
+                  <option value="inclusive">
+                    GST Included in SP (Zepto Style)
+                  </option>
+                </Select>
+              </Labeled>
+              <Labeled label="Tax Type">
+                <Select
+                  value={gstType}
+                  disabled={gstMode === "none"}
+                  onChange={(e) => setGstType(e.target.value as GstTaxType)}
+                >
+                  <option value="cgst_sgst">Intra-State (CGST + SGST)</option>
+                  <option value="igst">Inter-State (IGST)</option>
+                </Select>
+              </Labeled>
+              <Labeled label="Place of Supply">
+                <Select
+                  value={placeOfSupply}
+                  onChange={(e) => {
+                    const nextPos = e.target.value;
+                    setPlaceOfSupply(nextPos);
+                    setGstType(
+                      detectTaxType(
+                        settings.companyGstin || settings.companyState,
+                        nextPos,
+                        customerGstin,
+                      ),
+                    );
+                  }}
+                >
+                  <option value="">{resolvedPlace}</option>
+                  {INDIAN_STATES_LIST.map((st) => (
+                    <option key={st.code} value={st.label}>
+                      {st.label}
+                    </option>
+                  ))}
+                </Select>
+              </Labeled>
+              <Labeled label="Buyer GSTIN (optional)">
+                <Input
+                  value={customerGstin}
+                  onChange={(e) => {
+                    const val = e.target.value.toUpperCase();
+                    setCustomerGstin(val);
+                    setGstType(
+                      detectTaxType(
+                        settings.companyGstin || settings.companyState,
+                        placeOfSupply,
+                        val,
+                      ),
+                    );
+                  }}
+                  placeholder="27XXXXX..."
+                />
+              </Labeled>
+              <Labeled label="Custom GST Invoice No. (optional)">
+                <Input
+                  value={gstInvoiceNo}
+                  onChange={(e) => setGstInvoiceNo(e.target.value)}
+                  placeholder={`Defaults to ${order.orderNo}`}
+                />
+              </Labeled>
+              {gstMode !== "none" && (
+                <div className="flex items-end">
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    onClick={() =>
+                      setLines((prev) =>
+                        prev.map((l) => ({
+                          ...l,
+                          gstRate: settings.defaultGst || 18,
+                        })),
+                      )
+                    }
+                    className="w-full text-xs"
+                  >
+                    Apply {settings.defaultGst || 18}% GST to all items
+                  </Button>
+                </div>
+              )}
+            </div>
           </div>
         )}
 
@@ -898,7 +1093,16 @@ setNote(order.invoiceNote ?? "");
                   placeholder="Description (optional)"
                   className="mb-2 text-xs"
                 />
-                <div className="grid grid-cols-5 gap-2">
+                <div className="grid grid-cols-3 gap-2 sm:grid-cols-6">
+                  <Labeled label="HSN/SAC">
+                    <Input
+                      value={l.hsnCode ?? ""}
+                      onChange={(e) =>
+                        setLineAt(i, { hsnCode: e.target.value })
+                      }
+                      placeholder="3305..."
+                    />
+                  </Labeled>
                   <Labeled label="Qty">
                     <Input
                       type="number"
@@ -947,7 +1151,8 @@ setNote(order.invoiceNote ?? "");
                       type="number"
                       step="0.01"
                       min={0}
-                      value={l.gstRate}
+                      disabled={gstMode === "none"}
+                      value={gstMode === "none" ? 0 : l.gstRate}
                       onChange={(e) =>
                         setLineAt(i, { gstRate: Number(e.target.value) })
                       }
@@ -958,7 +1163,9 @@ setNote(order.invoiceNote ?? "");
                   Amount:{" "}
                   <span className="font-medium tabular-nums text-slate-700 dark:text-slate-200">
                     {inr(
-                      lineNet(l) + (detailFields.gstColumn ? lineGst(l) : 0),
+                      gstMode === "exclusive"
+                        ? lineNet(l) + lineGst(l, "exclusive")
+                        : lineNet(l),
                     )}
                   </span>
                 </div>
@@ -1294,7 +1501,7 @@ setNote(order.invoiceNote ?? "");
                 const cost = Number(l.cost ?? 0);
                 const hasCost = cost > 0;
                 // Calculate profit using lineProfit helper (includes discount subtraction)
-                const profitVal = lineProfit(l);
+                const profitVal = lineProfit(l, gstMode);
                 const displayCost = hasCost ? inr(cost) : "—";
                 const displayProfit = hasCost ? inr(profitVal) : "—";
                 return (
@@ -1304,6 +1511,11 @@ setNote(order.invoiceNote ?? "");
                   >
                     <td className="py-2 text-slate-700 dark:text-slate-200">
                       {l.name}
+                      {l.hsnCode && (
+                        <span className="ml-1.5 text-[10px] text-slate-400">
+                          HSN: {l.hsnCode}
+                        </span>
+                      )}
                       {l.description && (
                         <div className="text-xs text-slate-400">
                           {l.description}
@@ -1322,12 +1534,14 @@ setNote(order.invoiceNote ?? "");
                     </td>
                     {detailFields.gstColumn && (
                       <td className="py-2 text-right tabular-nums">
-                        {l.gstRate}%
+                        {gstMode === "none" ? 0 : l.gstRate}%
                       </td>
                     )}
                     <td className="py-2 text-right font-medium tabular-nums">
                       {inr(
-                        lineNet(l) + (detailFields.gstColumn ? lineGst(l) : 0),
+                        gstMode === "exclusive" && detailFields.gstColumn
+                          ? lineNet(l) + lineGst(l, "exclusive")
+                          : lineNet(l),
                       )}
                     </td>
                   </tr>
@@ -1338,7 +1552,10 @@ setNote(order.invoiceNote ?? "");
         )}
 
         <div className="ml-auto w-72 space-y-1 border-t border-slate-100 dark:border-slate-800 pt-3">
-          <Line k="Subtotal" v={inr(totals.subtotal)} />
+          <Line
+            k={gstMode === "inclusive" ? "Taxable Value" : "Subtotal"}
+            v={inr(totals.subtotal)}
+          />
           {totals.discountTotal > 0 && (
             <Line k="Discount" v={`- ${inr(totals.discountTotal)}`} />
           )}
@@ -1353,9 +1570,15 @@ setNote(order.invoiceNote ?? "");
               v={deliveryAmount === 0 ? "Free" : inr(deliveryAmount)}
             />
           )}
-          {detailFields.totalGst && (
-            <Line k="Total GST" v={inr(totals.gstTotal)} />
-          )}
+          {(detailFields.totalGst || gstMode !== "none") &&
+            (gstType === "igst" ? (
+              <Line k="IGST" v={inr(totals.gstTotal)} />
+            ) : (
+              <>
+                <Line k="CGST" v={inr(totals.gstTotal / 2)} />
+                <Line k="SGST" v={inr(totals.gstTotal / 2)} />
+              </>
+            ))}
           <div className="border-t border-slate-200 my-1 pt-1 dark:border-slate-700"></div>
           <Line k="Bill Amount" v={inr(totals.total)} bold />
 

@@ -13,6 +13,8 @@ export interface ProductOverride {
   sellingPrice?: number;
   stock?: number;
   reorderLevel?: number;
+  gstRate?: number;
+  hsnCode?: string;
   updatedAt?: number;
 }
 
@@ -190,6 +192,8 @@ export function mergeProductWithOverrides<T extends Record<string, unknown>>(
   if (override.sellingPrice !== undefined) (merged as any).sellingPrice = override.sellingPrice;
   if (override.stock !== undefined) (merged as any).stock = override.stock;
   if (override.reorderLevel !== undefined) (merged as any).reorderLevel = override.reorderLevel;
+  if (override.gstRate !== undefined) (merged as any).gstRate = override.gstRate;
+  if (override.hsnCode !== undefined) (merged as any).hsnCode = override.hsnCode;
   return merged;
 }
 

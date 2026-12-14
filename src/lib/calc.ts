@@ -1,4 +1,5 @@
-import type { OrderLine, Product, SalesOrder, StockMovement } from "@/types";
+import type { GstMode, OrderLine, Product, SalesOrder, StockMovement } from "@/types";
+import { computeGstLine } from "./gst";
 
 export const getProductStock = (p: any) => {
   if (p && p.variants && p.variants.length > 0) {
@@ -24,31 +25,57 @@ export const isLow = (p: Product) => {
 };
 export const isOut = (p: Product) => getProductStock(p) === 0;
 
-// ---- Order line / order totals (GST-inclusive style, India) -------------
+// ---- Order line / order totals (supports Non-GST, Exclusive +GST, Inclusive MRP)
 export function lineNet(l: OrderLine) {
   const price = Number(l.price) || 0;
   const qty = Number(l.qty) || 0;
   const discount = Number(l.discount) || 0;
   return price * qty - discount;
 }
-export function lineGst(l: OrderLine) {
-  const gstRate = Number(l.gstRate) || 0;
-  return (lineNet(l) * gstRate) / 100;
+export function lineGst(l: OrderLine, gstMode: GstMode = "exclusive") {
+  return computeGstLine(l, gstMode).totalGst;
 }
-export function lineProfit(l: OrderLine) {
+export function lineProfit(l: OrderLine, gstMode: GstMode = "exclusive") {
+  if (gstMode === "inclusive") {
+    return computeGstLine(l, "inclusive").profit;
+  }
   const price = Number(l.price) || 0;
   const cost = Number(l.cost) || 0;
   const qty = Number(l.qty) || 0;
   const discount = Number(l.discount) || 0;
   return (price - cost) * qty - discount;
 }
-export function orderTotals(lines: OrderLine[], extraCharges: { amount: number }[] = []) {
-  const subtotal = lines.reduce((s, l) => s + (Number(l.price) || 0) * (Number(l.qty) || 0), 0);
-  const discountTotal = lines.reduce((s, l) => s + (Number(l.discount) || 0), 0);
-  const gstTotal = lines.reduce((s, l) => s + lineGst(l), 0);
-  const profit = lines.reduce((s, l) => s + lineProfit(l), 0);
-  const extraChargesTotal = extraCharges.reduce((s, c) => s + (Number(c.amount) || 0), 0);
-  const total = subtotal - discountTotal + gstTotal + extraChargesTotal;
+export function orderTotals(
+  lines: OrderLine[],
+  extraCharges: { amount: number }[] = [],
+  gstMode: GstMode = "exclusive"
+) {
+  const r2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
+  const discountTotal = r2(lines.reduce((s, l) => s + (Number(l.discount) || 0), 0));
+  const extraChargesTotal = r2(extraCharges.reduce((s, c) => s + (Number(c.amount) || 0), 0));
+
+  if (gstMode === "none") {
+    const subtotal = r2(lines.reduce((s, l) => s + (Number(l.price) || 0) * (Number(l.qty) || 0), 0));
+    const profit = r2(lines.reduce((s, l) => s + lineProfit(l, "none"), 0));
+    const total = r2(subtotal - discountTotal + extraChargesTotal);
+    return { subtotal, discountTotal, gstTotal: 0, profit, extraChargesTotal, total };
+  }
+
+  if (gstMode === "inclusive") {
+    const computed = lines.map((l) => computeGstLine(l, "inclusive"));
+    const taxableSum = r2(computed.reduce((s, c) => s + c.taxableValue, 0));
+    const gstTotal = r2(computed.reduce((s, c) => s + c.totalGst, 0));
+    const profit = r2(computed.reduce((s, c) => s + c.profit, 0));
+    const subtotal = r2(taxableSum + discountTotal);
+    const linesGrandTotal = r2(computed.reduce((s, c) => s + c.lineTotal, 0));
+    const total = r2(linesGrandTotal + extraChargesTotal);
+    return { subtotal, discountTotal, gstTotal, profit, extraChargesTotal, total };
+  }
+
+  const subtotal = r2(lines.reduce((s, l) => s + (Number(l.price) || 0) * (Number(l.qty) || 0), 0));
+  const gstTotal = r2(lines.reduce((s, l) => s + lineGst(l, "exclusive"), 0));
+  const profit = r2(lines.reduce((s, l) => s + lineProfit(l, "exclusive"), 0));
+  const total = r2(subtotal - discountTotal + gstTotal + extraChargesTotal);
   return { subtotal, discountTotal, gstTotal, profit, extraChargesTotal, total };
 }
 

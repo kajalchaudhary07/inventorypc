@@ -30,6 +30,7 @@ const schema = z.object({
   costPrice: z.coerce.number().min(0),
   sellingPrice: z.coerce.number().min(0),
   gstRate: z.coerce.number().min(0).max(28),
+  hsnCode: z.string().optional(),
   vendorName: z.string().optional(),
   barcode: z.string().optional(),
   isInventoryOnly: z.boolean().optional(),
@@ -44,7 +45,7 @@ function ProductForm({ open, onClose, editing }: { open: boolean; onClose: () =>
     resolver: zodResolver(schema),
     values: editing
       ? { ...editing }
-      : { name: "", sku: "", brand: "", category: "", unit: "pcs", stock: 0, reorderLevel: 10, costPrice: 0, sellingPrice: 0, gstRate: 18, vendorName: "", barcode: "", isInventoryOnly: false },
+      : { name: "", sku: "", brand: "", category: "", unit: "pcs", stock: 0, reorderLevel: 10, costPrice: 0, sellingPrice: 0, gstRate: 18, hsnCode: "", vendorName: "", barcode: "", isInventoryOnly: false },
   });
 
   const onSubmit = async (v: FormValues) => {
@@ -60,6 +61,7 @@ function ProductForm({ open, onClose, editing }: { open: boolean; onClose: () =>
       costPrice: Number(v.costPrice),
       sellingPrice: Number(v.sellingPrice),
       gstRate: Number(v.gstRate),
+      hsnCode: v.hsnCode?.trim() || undefined,
       isInventoryOnly: Boolean(v.isInventoryOnly),
     };
     
@@ -110,6 +112,7 @@ function ProductForm({ open, onClose, editing }: { open: boolean; onClose: () =>
         <Field label="Cost price (₹)"><Input type="number" step="0.01" {...register("costPrice")} /></Field>
         <Field label="Selling price (₹)"><Input type="number" step="0.01" {...register("sellingPrice")} /></Field>
         <Field label="GST %"><Input type="number" {...register("gstRate")} /></Field>
+        <Field label="HSN / SAC Code"><Input {...register("hsnCode")} placeholder="e.g. 33059040" /></Field>
         <Field label="Vendor">
           <Select {...register("vendorName")}>
             <option value="">— none —</option>

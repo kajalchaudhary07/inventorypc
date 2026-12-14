@@ -19,7 +19,7 @@ const defaultSettings: AppSettings = {
   companyPhone: "09579177826",
   companyEmail: "purecuts.in@gmail.com",
   companyWebsite: "http://www.purecuts.in",
-  companyGstin: "",
+  companyGstin: "27AAQCP2316P1ZT",
   defaultGst: 18,
   invoicePrefix: "PC",
   currencySymbol: "₹",

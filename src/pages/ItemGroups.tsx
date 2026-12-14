@@ -3,7 +3,7 @@ import toast from "react-hot-toast";
 import { Plus, Trash2, Layers, Wand2 } from "lucide-react";
 import { Button, Card, Field, Input, PageHeader, EmptyState, Badge } from "@/components/ui/primitives";
 import { useDataStore } from "@/store/dataStore";
-import { saveDoc, logActivity } from "@/services/data";
+import { saveDoc, saveInventoryProduct, logActivity } from "@/services/data";
 import { uid, inr } from "@/lib/utils";
 import type { ItemGroup, Product } from "@/types";
 
@@ -72,7 +72,7 @@ export default function ItemGroups() {
         createdAt: Date.now(),
         updatedAt: Date.now(),
       };
-      await saveDoc("products", product);
+      await saveInventoryProduct(product);
     }
     logActivity("Created item group", "itemGroup", `${name} (${variants.length} variants)`);
     toast.success(`Created ${variants.length} variants`);

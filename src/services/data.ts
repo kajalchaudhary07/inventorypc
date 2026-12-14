@@ -14,11 +14,6 @@ import { useAuthStore } from "@/store/authStore";
 import { useUIStore } from "@/store/uiStore";
 import { uid, inr } from "@/lib/utils";
 import { orderTotals } from "@/lib/calc";
-import {
-  saveProductOverride,
-  saveVariantStockOverride,
-  applyVariantStockOverrides,
-} from "@/services/productOverrides";
 import type {
   ActivityLog,
   CollectionName,
@@ -136,13 +131,10 @@ export function initData(): () => void {
   let rawAdminProducts: any[] = [];
 
   const publishAdminProducts = () => {
-    const merged = rawAdminProducts.map((p) => {
-      const resolved = {
-        ...p,
-        variants: resolveProductVariants(p, variantsMap[p.id]),
-      };
-      return applyVariantStockOverrides(resolved);
-    });
+    const merged = rawAdminProducts.map((p) => ({
+      ...p,
+      variants: resolveProductVariants(p, variantsMap[p.id]),
+    }));
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     (useDataStore.getState() as any).setCollection("adminProducts", merged);
   };
@@ -228,8 +220,11 @@ export function initData(): () => void {
   unsubs.push(
     onSnapshot(doc(db!, "settings", "app"), (snap) => {
       if (snap.exists()) {
-        const data = snap.data();
-        useUIStore.getState().setSettings(data as any);
+        const data = snap.data() as Record<string, unknown>;
+        useUIStore.getState().setSettings({
+          ...data,
+          companyGstin: (data.companyGstin as string) || "27AAQCP2316P1ZT",
+        } as any);
       }
     })
   );
@@ -276,6 +271,10 @@ function cleanUndefinedDeep(obj: any): any {
 
 // Generic upsert / delete that target Firestore (live) or the in-memory store (demo).
 export async function saveDoc<T extends { id: string }>(name: CollectionName, item: T) {
+  if (name === "products") {
+    console.warn("[locked] Ignored save to `products`. App products are managed in the admin dashboard.");
+    return;
+  }
   if (isFirebaseConfigured && db) {
     const cleanItem = cleanUndefinedDeep(item);
     await setDoc(doc(db, name, item.id), cleanItem, { merge: true });
@@ -291,6 +290,10 @@ export async function saveDoc<T extends { id: string }>(name: CollectionName, it
 }
 
 export async function removeDoc(name: CollectionName, id: string) {
+  if (name === "products") {
+    console.warn("[locked] Ignored delete on `products`. App products are managed in the admin dashboard.");
+    return;
+  }
   if (isFirebaseConfigured && db) {
     await deleteDoc(doc(db, name, id));
   } else {
@@ -626,7 +629,6 @@ export async function receivePurchase(po: PurchaseOrder, receipts: Record<string
     const p = useDataStore.getState().products.find((x) => x.id === l.productId);
     if (!p) continue;
     const newStock = p.stock + add;
-    await saveDoc<Product>("products", { ...p, stock: newStock, costPrice: l.cost, updatedAt: Date.now() });
     await saveDoc<StockMovement>("stockMovements", {
       id: uid(),
       productId: p.id,
@@ -663,10 +665,18 @@ export async function updateOrderPricing(
   deliveryType?: "standard" | "emergency";
   isEmergency?: boolean;
   emergencyFee?: number;
+
+  // GST Tax Invoice fields
+  gstMode?: SalesOrder["gstMode"];
+  gstType?: SalesOrder["gstType"];
+  customerGstin?: string;
+  placeOfSupply?: string;
+  gstInvoiceNo?: string;
 }
 ) {
   const extraCharges = extras?.extraCharges ?? order.extraCharges ?? [];
-  const totals = orderTotals(lines, extraCharges);
+  const gstMode = extras?.gstMode ?? order.gstMode ?? "exclusive";
+  const totals = orderTotals(lines, extraCharges, gstMode);
 
   const items = lines.map((l) => ({
     productId: l.productId,
@@ -675,6 +685,8 @@ export async function updateOrderPricing(
     title: l.name,
     productName: l.name,
     sku: l.sku,
+    hsnCode: l.hsnCode || "",
+    mrp: l.mrp ?? null,
     qty: l.qty,
     quantity: l.qty,
     price: l.price,
@@ -714,6 +726,13 @@ export async function updateOrderPricing(
 
   emergencyFee:
     extras?.emergencyFee ?? order.emergencyFee ?? 0,
+
+  // GST Tax Invoice settings
+  gstMode,
+  gstType: extras?.gstType ?? order.gstType ?? "cgst_sgst",
+  customerGstin: extras?.customerGstin !== undefined ? extras.customerGstin : (order.customerGstin ?? ""),
+  placeOfSupply: extras?.placeOfSupply !== undefined ? extras.placeOfSupply : (order.placeOfSupply ?? ""),
+  gstInvoiceNo: extras?.gstInvoiceNo !== undefined ? extras.gstInvoiceNo : (order.gstInvoiceNo ?? ""),
 
   updatedAt: Date.now(),
 };
@@ -781,9 +800,7 @@ export async function updateOrderPricing(
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const adminProd = ((useDataStore.getState() as any).adminProducts || []).find((x: any) => x.id === pId);
         if (adminProd) {
-          if (Number(adminProd.sellingPrice ?? 0) !== l.price || Number(adminProd.costPrice ?? 0) !== l.cost) {
-            await saveDoc("products", { ...adminProd, sellingPrice: l.price, costPrice: l.cost, updatedAt: Date.now() });
-          }
+          // App products are managed in the admin dashboard; skip master update.
           continue;
         }
 
@@ -1024,44 +1041,13 @@ export async function deleteInventoryProduct(id: string) {
 export async function updateProductField(
   productId: string,
   field: string,
-  value: number | string,
+  _value: number | string,
 ) {
-  const numValue = typeof value === "number" ? value : parseFloat(String(value));
-  const isNum = !isNaN(numValue);
-  const payload: Record<string, any> =
-    field === "mrp"
-      ? { originalPrice: isNum ? numValue : value, mrp: isNum ? numValue : value }
-      : field === "costPrice"
-        ? { costPrice: isNum ? numValue : value, cost: isNum ? numValue : value }
-        : field === "price" || field === "sellingPrice"
-          ? { price: isNum ? numValue : value, sellingPrice: isNum ? numValue : value, salePrice: isNum ? numValue : value }
-          : field === "stock"
-            ? { stock: isNum ? numValue : 0, quantity: isNum ? numValue : 0, qty: isNum ? numValue : 0 }
-            : { [field]: value };
-
-  // Sync to localStorage overrides so getMergedProducts never reverts to stale overrides
-  if (["costPrice", "sellingPrice", "price", "stock", "reorderLevel"].includes(field)) {
-    const overrideKey = field === "price" ? "sellingPrice" : field;
-    saveProductOverride(productId, { [overrideKey]: isNum ? numValue : undefined });
-  }
-
-  if (isFirebaseConfigured && db) {
-    try {
-      await updateDoc(doc(db, "products", productId), payload as any);
-    } catch {
-      try {
-        await setDoc(doc(db, "products", productId), payload as any, { merge: true });
-      } catch (err) {
-        console.warn("Failed to persist update on products doc:", err);
-      }
-    }
-  }
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const state = useDataStore.getState() as any;
-  const updated = (state.adminProducts || []).map((p: any) =>
-    p.id === productId ? { ...p, ...payload } : p
+  // App products are owned by the admin dashboard. Inventory must never mutate
+  // the shared `products` collection, or edits here leak into the customer app.
+  console.warn(
+    `[locked] Ignored "${field}" update on app product ${productId}. App products are managed in the admin dashboard.`,
   );
-  state.setCollection("adminProducts", updated);
 }
 
 // ─── Update a field on an inventory-only product ────────────────────────────
@@ -1123,51 +1109,17 @@ export async function updateVariantField(
             ? { stock: isNum ? numValue : 0, quantity: isNum ? numValue : 0, qty: isNum ? numValue : 0 }
             : { [field]: value };
 
-  // ── Persist stock in localStorage so Flutter/ecommerce app Firestore ──────
-  // writes cannot overwrite the inventory admin's stock edits.
-  if (field === "stock") {
-    const finalStock = isNum ? numValue : 0;
-    saveVariantStockOverride(productId, variantId, finalStock, variantName);
-  }
-
-  if (isFirebaseConfigured && db) {
-    try {
-      await setDoc(doc(db, "products", productId, "variants", variantId), payload as any, { merge: true });
-    } catch {
-      try {
-        await updateDoc(doc(db, "products", productId, "variants", variantId), payload as any);
-      } catch (err) {
-        console.warn("Failed to update variant subcollection:", err);
-      }
-    }
-
-    // Always also update inline variants array if it exists on the parent product doc
-    try {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const state = useDataStore.getState() as any;
-      const product = (state.adminProducts || []).find((p: any) => p.id === productId);
-      if (product && Array.isArray(product.variants)) {
-        const updatedVariants = product.variants.map((v: any) =>
-          v.id === variantId ? { ...v, ...payload } : v
-        );
-        await updateDoc(doc(db, "products", productId), { variants: updatedVariants });
-      }
-    } catch {
-      // ignore
-    }
-  }
-
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const state = useDataStore.getState() as any;
-  const updated = (state.adminProducts || []).map((p: any) =>
-    p.id === productId
-      ? {
-        ...p,
-        variants: (p.variants || []).map((v: any) =>
-          v.id === variantId ? { ...v, ...payload } : v
-        ),
-      }
-      : p
+  const invProd = (state.inventoryProducts || []).find((p: any) => p.id === productId);
+  if (!invProd) {
+    // App products are owned by the admin dashboard; never write to `products`.
+    console.warn(
+      `[locked] Ignored "${field}" update on app variant ${variantName || variantId} (${productId}). App products are managed in the admin dashboard.`,
+    );
+    return;
+  }
+  const updatedVariants = (invProd.variants || []).map((v: any) =>
+    v.id === variantId ? { ...v, ...payload } : v
   );
-  state.setCollection("adminProducts", updated);
+  await saveInventoryProduct({ ...invProd, variants: updatedVariants, updatedAt: Date.now() });
 }
