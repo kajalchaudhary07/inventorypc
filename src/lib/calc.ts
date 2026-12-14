@@ -2,10 +2,21 @@ import type { GstMode, OrderLine, Product, SalesOrder, StockMovement } from "@/t
 import { computeGstLine } from "./gst";
 
 export const getProductStock = (p: any) => {
-  if (p && p.variants && p.variants.length > 0) {
-    return p.variants.reduce((sum: number, v: any) => sum + (Number(v.stock) || 0), 0);
+  const variants =
+    p?.variants ??
+    p?.productVariants ??
+    p?.variantList ??
+    [];
+
+  if (Array.isArray(variants) && variants.length > 0) {
+    return variants.reduce(
+      (sum: number, v: any) =>
+        sum + Number(v.stock ?? v.quantity ?? v.qty ?? 0),
+      0,
+    );
   }
-  return Number(p?.stock) || 0;
+
+  return Number(p?.stock ?? p?.quantity ?? p?.qty ?? 0);
 };
 
 export const available = (p: Product) => getProductStock(p) - (p.reserved ?? 0);
