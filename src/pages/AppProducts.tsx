@@ -828,7 +828,7 @@ export default function AppProductsPage() {
 
       {activeTab === "admin" && (
         <div className="mt-4 p-3 bg-blue-50 border border-blue-200 rounded-lg text-xs text-blue-800">
-          Enter selling prices before GST and MRP as shown to customers. Edit cost and stock here too.
+          Selling prices entered here are before GST and apply only to inventory. Enter MRP as shown to customers.
         </div>
       )}
 

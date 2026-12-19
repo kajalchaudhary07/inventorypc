@@ -132,17 +132,25 @@ export function initData(): () => void {
   let rawAdminProducts: any[] = [];
   let manualStock: Record<string, any> = {};
   let manualCosts: Record<string, any> = {};
+  let manualPrices: Record<string, any> = {};
 
   const publishAdminProducts = () => {
     const merged = rawAdminProducts.map((p) => {
       const override = manualStock[p.id] || {};
       const costs = manualCosts[p.id] || {};
+      const prices = manualPrices[p.id] || {};
       const variants = resolveProductVariants(p, variantsMap[p.id]).map((v: any) => {
         const stock = override.variants?.[v.id];
         const cost = costs.variants?.[v.id];
-        return { ...v, ...(stock == null ? {} : { stock, quantity: stock, qty: stock }), ...(cost == null ? {} : { costPrice: cost, cost }) };
+        const basePrice = prices.variants?.[v.id];
+        const rate = Number(v.gstRate ?? v.gstPercent ?? p.gstRate ?? p.gstPercent ?? 0) || 0;
+        const price = basePrice == null ? null : Math.round((basePrice * (1 + rate / 100) + Number.EPSILON) * 100) / 100;
+        return { ...v, ...(stock == null ? {} : { stock, quantity: stock, qty: stock }), ...(cost == null ? {} : { costPrice: cost, cost }), ...(price == null ? {} : { basePrice, price, sellingPrice: price }) };
       });
-      return { ...p, ...(override.stock == null ? {} : { stock: override.stock, quantity: override.stock, qty: override.stock }), ...(costs.cost == null ? {} : { costPrice: costs.cost, cost: costs.cost }), variants };
+      const basePrice = prices.price;
+      const rate = Number(p.gstRate ?? p.gstPercent ?? 0) || 0;
+      const price = basePrice == null ? null : Math.round((basePrice * (1 + rate / 100) + Number.EPSILON) * 100) / 100;
+      return { ...p, ...(override.stock == null ? {} : { stock: override.stock, quantity: override.stock, qty: override.stock }), ...(costs.cost == null ? {} : { costPrice: costs.cost, cost: costs.cost }), ...(price == null ? {} : { basePrice, price, sellingPrice: price }), variants };
     });
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     (useDataStore.getState() as any).setCollection("adminProducts", merged);
@@ -156,6 +164,10 @@ export function initData(): () => void {
     manualCosts = snap.data()?.products || {};
     publishAdminProducts();
   }, (err) => console.error("[manual costs] listener failed:", err)));
+  unsubs.push(onSnapshot(doc(db!, "settings", "manualAppPrices"), (snap) => {
+    manualPrices = snap.data()?.products || {};
+    publishAdminProducts();
+  }, (err) => console.error("[manual prices] listener failed:", err)));
 
   unsubs.push(
     onSnapshot(collection(db!, "products"), (snap) => {
@@ -1074,6 +1086,24 @@ export async function saveAppProductPricing(productId: string, field: string, va
     throw new Error("Enter a valid non-negative value.");
   }
   if (!["costPrice", "mrp", "price", "sellingPrice"].includes(field)) throw new Error("This field cannot be edited here.");
+  if (field === "price" || field === "sellingPrice") {
+    if (isFirebaseConfigured && db) {
+      const entry = variantId ? { variants: { [variantId]: value } } : { price: value };
+      await setDoc(doc(db, "settings", "manualAppPrices"), { products: { [productId]: entry } }, { merge: true });
+    } else {
+      const state = useDataStore.getState() as any;
+      state.setCollection("adminProducts", (state.adminProducts || []).map((p: any) => {
+        if (p.id !== productId) return p;
+        const withPrice = (item: any, fallbackRate = 0) => {
+          const rate = Number(item.gstRate ?? item.gstPercent ?? fallbackRate) || 0;
+          const price = Math.round((value * (1 + rate / 100) + Number.EPSILON) * 100) / 100;
+          return { ...item, basePrice: value, price, sellingPrice: price };
+        };
+        return variantId ? { ...p, variants: (p.variants || []).map((v: any) => v.id === variantId ? withPrice(v, p.gstRate ?? p.gstPercent) : v) } : withPrice(p);
+      }));
+    }
+    return;
+  }
   if (field === "costPrice") {
     if (isFirebaseConfigured && db) {
       const entry = variantId ? { variants: { [variantId]: value } } : { cost: value };
@@ -1088,10 +1118,6 @@ export async function saveAppProductPricing(productId: string, field: string, va
   }
   const makePayload = (existing: any, fallbackRate = 0) => {
     const rate = Number(existing.gstRate ?? existing.gstPercent ?? fallbackRate) || 0;
-    if (field === "price" || field === "sellingPrice") {
-      const price = Math.round((value * (1 + rate / 100) + Number.EPSILON) * 100) / 100;
-      return { basePrice: value, price, sellingPrice: price };
-    }
     const base = Math.round((value / (1 + rate / 100) + Number.EPSILON) * 100) / 100;
     return { baseOriginalPrice: base, baseRegularPrice: base, originalPrice: value, mrp: value, regularPrice: value };
   };
