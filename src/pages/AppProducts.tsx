@@ -25,6 +25,15 @@ export function getProductTotalStock(product: AnyRecord): number {
   return Number(product.stock) || 0;
 }
 
+// The catalog stores both the price entered before GST and the customer price.
+function baseSellingPrice(product: AnyRecord, fallbackRate = 0): number | null {
+  if (product.basePrice != null) return Number(product.basePrice);
+  const price = product.price ?? product.sellingPrice;
+  if (price == null) return null;
+  const rate = Number(product.gstRate ?? product.gstPercent ?? fallbackRate) || 0;
+  return Math.round((Number(price) / (1 + rate / 100) + Number.EPSILON) * 100) / 100;
+}
+
 // ─── Inline Editable Cell ────────────────────────────────────────────────────
 
 function InlineEditCell({
@@ -342,7 +351,7 @@ function VariantRows({
               <InlineEditCell productId={productId} variantId={v.id} variantName={variantLabel} field="costPrice" value={v.costPrice ?? v.cost ?? null} isAdmin={readOnly} />
             </td>
             <td className="px-6 py-2 text-xs font-medium">
-              <InlineEditCell productId={productId} variantId={v.id} variantName={variantLabel} field="price" value={v.price ?? v.sellingPrice ?? null} isAdmin={readOnly} readOnly={readOnly} />
+              <InlineEditCell productId={productId} variantId={v.id} variantName={variantLabel} field="price" value={readOnly ? baseSellingPrice(v, parentGst ?? 0) : (v.price ?? v.sellingPrice ?? null)} isAdmin={readOnly} />
             </td>
             <td className="px-6 py-2 text-xs text-slate-400">
               <InlineEditCell productId={productId} variantId={v.id} variantName={variantLabel} field="gstRate" value={v.gstRate ?? v.gstPercent ?? parentGst ?? 0} prefix="" suffix="%" isAdmin={readOnly} readOnly={readOnly} />
@@ -686,9 +695,8 @@ export default function AppProductsPage() {
                           <InlineEditCell
                             productId={product.id}
                             field={activeTab === "admin" ? "price" : "sellingPrice"}
-                            value={product.price ?? product.sellingPrice ?? null}
+                            value={activeTab === "admin" ? baseSellingPrice(product) : (product.price ?? product.sellingPrice ?? null)}
                             isAdmin={activeTab === "admin"}
-                            readOnly={activeTab === "admin"}
                           />
                         </td>
                         <td className="px-6 py-3">
@@ -820,7 +828,7 @@ export default function AppProductsPage() {
 
       {activeTab === "admin" && (
         <div className="mt-4 p-3 bg-blue-50 border border-blue-200 rounded-lg text-xs text-blue-800">
-          Edit cost, MRP and stock here. Enter the MRP shown to customers.
+          Enter selling prices before GST and MRP as shown to customers. Edit cost and stock here too.
         </div>
       )}
 

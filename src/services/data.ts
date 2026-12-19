@@ -1073,7 +1073,7 @@ export async function saveAppProductPricing(productId: string, field: string, va
   if (!Number.isFinite(value) || value < 0) {
     throw new Error("Enter a valid non-negative value.");
   }
-  if (!["costPrice", "mrp"].includes(field)) throw new Error("This field cannot be edited here.");
+  if (!["costPrice", "mrp", "price", "sellingPrice"].includes(field)) throw new Error("This field cannot be edited here.");
   if (field === "costPrice") {
     if (isFirebaseConfigured && db) {
       const entry = variantId ? { variants: { [variantId]: value } } : { cost: value };
@@ -1088,6 +1088,10 @@ export async function saveAppProductPricing(productId: string, field: string, va
   }
   const makePayload = (existing: any, fallbackRate = 0) => {
     const rate = Number(existing.gstRate ?? existing.gstPercent ?? fallbackRate) || 0;
+    if (field === "price" || field === "sellingPrice") {
+      const price = Math.round((value * (1 + rate / 100) + Number.EPSILON) * 100) / 100;
+      return { basePrice: value, price, sellingPrice: price };
+    }
     const base = Math.round((value / (1 + rate / 100) + Number.EPSILON) * 100) / 100;
     return { baseOriginalPrice: base, baseRegularPrice: base, originalPrice: value, mrp: value, regularPrice: value };
   };
