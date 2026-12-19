@@ -3,7 +3,7 @@ import { useSearchParams } from "react-router-dom";
 import { Package, Search, Plus, ChevronDown, ChevronRight, Trash2, Pencil, FileDown, X, Eye } from "lucide-react";
 import toast from "react-hot-toast";
 import { useDataStore } from "@/store/dataStore";
-import { saveInventoryProduct, deleteInventoryProduct, updateInventoryProductField, updateVariantField, saveManualAppStock } from "@/services/data";
+import { saveInventoryProduct, deleteInventoryProduct, updateInventoryProductField, updateVariantField, saveManualAppStock, saveAppProductPricing } from "@/services/data";
 import { deleteToBin } from "@/services/recycleBin";
 import { Button, Card, PageHeader, Input } from "@/components/ui/primitives";
 import { Modal } from "@/components/ui/Modal";
@@ -62,14 +62,20 @@ function InlineEditCell({
 
   const commit = async () => {
     const num = parseFloat(draft);
+    if (draft.trim() === "" || !Number.isFinite(num) || num < 0 || (field === "gstRate" && num > 100)) {
+      toast.error("Enter a valid non-negative value. GST cannot exceed 100%.");
+      setEditing(false);
+      return;
+    }
     if (!isNaN(num) && num !== value) {
       setSaving(true);
       try {
         if (isAdmin && field === "stock") await saveManualAppStock(productId, num, variantId);
+        else if (isAdmin) await saveAppProductPricing(productId, field, num, variantId);
         else if (variantId) await updateVariantField(productId, variantId, field, num, variantName);
         else if (!isAdmin) await updateInventoryProductField(productId, field, num);
       } catch (error) {
-        toast.error(error instanceof Error ? error.message : "Could not save stock.");
+        toast.error(error instanceof Error ? error.message : "Could not save changes.");
       } finally {
         setSaving(false);
       }
@@ -288,6 +294,7 @@ function VariantRows({
   variants,
   parentCost,
   parentPrice,
+  parentGst,
   showDelete,
   readOnly = false,
 }: {
@@ -295,6 +302,7 @@ function VariantRows({
   variants: AnyRecord[];
   parentCost?: number | null;
   parentPrice?: number | null;
+  parentGst?: number | null;
   showDelete?: boolean;
   readOnly?: boolean;
 }) {
@@ -331,19 +339,19 @@ function VariantRows({
             </td>
             <td className="px-6 py-2 text-xs text-slate-400">-</td>
             <td className="px-6 py-2 text-xs text-slate-400">
-              <InlineEditCell productId={productId} variantId={v.id} variantName={variantLabel} field="costPrice" value={v.costPrice ?? v.cost ?? null} isAdmin readOnly={readOnly} />
+              <InlineEditCell productId={productId} variantId={v.id} variantName={variantLabel} field="costPrice" value={v.costPrice ?? v.cost ?? null} isAdmin={readOnly} />
             </td>
             <td className="px-6 py-2 text-xs font-medium">
-              <InlineEditCell productId={productId} variantId={v.id} variantName={variantLabel} field="price" value={v.price ?? v.sellingPrice ?? null} isAdmin readOnly={readOnly} />
+              <InlineEditCell productId={productId} variantId={v.id} variantName={variantLabel} field="price" value={v.price ?? v.sellingPrice ?? null} isAdmin={readOnly} readOnly={readOnly} />
             </td>
             <td className="px-6 py-2 text-xs text-slate-400">
-              <InlineEditCell productId={productId} variantId={v.id} variantName={variantLabel} field="gstRate" value={v.gstRate ?? 0} prefix="" suffix="%" isAdmin readOnly={readOnly} />
+              <InlineEditCell productId={productId} variantId={v.id} variantName={variantLabel} field="gstRate" value={v.gstRate ?? v.gstPercent ?? parentGst ?? 0} prefix="" suffix="%" isAdmin={readOnly} readOnly={readOnly} />
             </td>
             <td className="px-6 py-2 text-xs">
               {marginDisplay}
             </td>
             <td className="px-6 py-2 text-xs text-slate-500">
-              <InlineEditCell productId={productId} variantId={v.id} variantName={variantLabel} field="mrp" value={v.originalPrice ?? v.mrp ?? null} isAdmin readOnly={readOnly} />
+              <InlineEditCell productId={productId} variantId={v.id} variantName={variantLabel} field="mrp" value={v.originalPrice ?? v.mrp ?? null} isAdmin={readOnly} />
             </td>
             <td className="px-6 py-2 text-center text-xs">
               <InlineEditCell productId={productId} variantId={v.id} variantName={variantLabel} field="stock" value={v.stock ?? null} prefix="" isAdmin={readOnly} />
@@ -672,7 +680,6 @@ export default function AppProductsPage() {
                             field="costPrice"
                             value={product.costPrice ?? null}
                             isAdmin={activeTab === "admin"}
-                            readOnly={activeTab === "admin"}
                           />
                         </td>
                         <td className="px-6 py-3">
@@ -688,7 +695,7 @@ export default function AppProductsPage() {
                           <InlineEditCell
                             productId={product.id}
                             field="gstRate"
-                            value={product.gstRate ?? 0}
+                            value={product.gstRate ?? product.gstPercent ?? 0}
                             prefix=""
                             suffix="%"
                             isAdmin={activeTab === "admin"}
@@ -738,7 +745,7 @@ export default function AppProductsPage() {
                             return <span className="text-slate-300">-</span>;
                           })()}
                         </td>
-                        <td className="px-6 py-3 text-slate-500">{fmt(product.originalPrice ?? product.mrp)}</td>
+                        <td className="px-6 py-3 text-slate-500"><InlineEditCell productId={product.id} field="mrp" value={product.originalPrice ?? product.mrp ?? null} isAdmin={activeTab === "admin"} /></td>
                         <td className="px-6 py-3 text-center">
                           {hasVariants ? (
                             <div className="inline-flex flex-col items-center">
@@ -797,6 +804,7 @@ export default function AppProductsPage() {
                           variants={product.variants}
                           parentCost={product.costPrice}
                           parentPrice={product.price ?? product.sellingPrice}
+                          parentGst={product.gstRate ?? product.gstPercent}
                           showDelete={activeTab === "manual"}
                           readOnly={activeTab === "admin"}
                         />
@@ -812,7 +820,7 @@ export default function AppProductsPage() {
 
       {activeTab === "admin" && (
         <div className="mt-4 p-3 bg-blue-50 border border-blue-200 rounded-lg text-xs text-blue-800">
-          Stock can be edited here and stays as set until edited again. Other app product details are managed in the admin dashboard.
+          Edit cost, MRP and stock here. Enter the MRP shown to customers.
         </div>
       )}
 

@@ -5,6 +5,7 @@ import {
   doc,
   getDoc,
   onSnapshot,
+  runTransaction,
   setDoc,
   updateDoc,
 } from "firebase/firestore";
@@ -130,15 +131,18 @@ export function initData(): () => void {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let rawAdminProducts: any[] = [];
   let manualStock: Record<string, any> = {};
+  let manualCosts: Record<string, any> = {};
 
   const publishAdminProducts = () => {
     const merged = rawAdminProducts.map((p) => {
       const override = manualStock[p.id] || {};
+      const costs = manualCosts[p.id] || {};
       const variants = resolveProductVariants(p, variantsMap[p.id]).map((v: any) => {
         const stock = override.variants?.[v.id];
-        return stock == null ? v : { ...v, stock, quantity: stock, qty: stock };
+        const cost = costs.variants?.[v.id];
+        return { ...v, ...(stock == null ? {} : { stock, quantity: stock, qty: stock }), ...(cost == null ? {} : { costPrice: cost, cost }) };
       });
-      return { ...p, ...(override.stock == null ? {} : { stock: override.stock, quantity: override.stock, qty: override.stock }), variants };
+      return { ...p, ...(override.stock == null ? {} : { stock: override.stock, quantity: override.stock, qty: override.stock }), ...(costs.cost == null ? {} : { costPrice: costs.cost, cost: costs.cost }), variants };
     });
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     (useDataStore.getState() as any).setCollection("adminProducts", merged);
@@ -148,6 +152,10 @@ export function initData(): () => void {
     manualStock = snap.data()?.products || {};
     publishAdminProducts();
   }, (err) => console.error("[manual stock] listener failed:", err)));
+  unsubs.push(onSnapshot(doc(db!, "settings", "manualAppCosts"), (snap) => {
+    manualCosts = snap.data()?.products || {};
+    publishAdminProducts();
+  }, (err) => console.error("[manual costs] listener failed:", err)));
 
   unsubs.push(
     onSnapshot(collection(db!, "products"), (snap) => {
@@ -1060,6 +1068,74 @@ export async function updateProductField(
   );
 }
 
+// Pricing edits are explicit: background order and stock operations do not call this.
+export async function saveAppProductPricing(productId: string, field: string, value: number, variantId?: string) {
+  if (!Number.isFinite(value) || value < 0) {
+    throw new Error("Enter a valid non-negative value.");
+  }
+  if (!["costPrice", "mrp"].includes(field)) throw new Error("This field cannot be edited here.");
+  if (field === "costPrice") {
+    if (isFirebaseConfigured && db) {
+      const entry = variantId ? { variants: { [variantId]: value } } : { cost: value };
+      await setDoc(doc(db, "settings", "manualAppCosts"), { products: { [productId]: entry } }, { merge: true });
+    } else {
+      const state = useDataStore.getState() as any;
+      state.setCollection("adminProducts", (state.adminProducts || []).map((p: any) => p.id !== productId ? p : variantId
+        ? { ...p, variants: (p.variants || []).map((v: any) => v.id === variantId ? { ...v, cost: value, costPrice: value } : v) }
+        : { ...p, cost: value, costPrice: value }));
+    }
+    return;
+  }
+  const makePayload = (existing: any, fallbackRate = 0) => {
+    const rate = Number(existing.gstRate ?? existing.gstPercent ?? fallbackRate) || 0;
+    const base = Math.round((value / (1 + rate / 100) + Number.EPSILON) * 100) / 100;
+    return { baseOriginalPrice: base, baseRegularPrice: base, originalPrice: value, mrp: value, regularPrice: value };
+  };
+  if (isFirebaseConfigured && db) {
+    const productRef = doc(db, "products", productId);
+    if (!variantId) {
+      await runTransaction(db, async (tx) => {
+        const snapshot = await tx.get(productRef);
+        if (!snapshot.exists()) throw new Error("Product no longer exists.");
+        tx.update(productRef, makePayload(snapshot.data()));
+      });
+    } else {
+      const variantRef = doc(db, "products", productId, "variants", variantId);
+      await runTransaction(db, async (tx) => {
+        const [productSnap, variantSnap] = await Promise.all([tx.get(productRef), tx.get(variantRef)]);
+        if (!productSnap.exists()) throw new Error("Product no longer exists.");
+        const product = productSnap.data();
+        const variant = variantSnap.data();
+        const inline = ["variants", "productVariants", "variantList"].flatMap((key) => Array.isArray(product[key]) ? product[key] : []);
+        const matchesVariant = (v: any, i: number) => (v.id || v.variantId || `variant_${i}`) === variantId ||
+          Boolean(variant && variant.attribute && (variant.value ?? variant.shadeName) && v.attribute === variant.attribute && (v.value ?? v.shadeName) === (variant.value ?? variant.shadeName));
+        const inlineMatch = inline.find(matchesVariant);
+        const payload = makePayload(variant || inlineMatch || {}, Number(product.gstRate ?? product.gstPercent ?? 0));
+        const updates: Record<string, any> = {};
+        for (const key of ["variants", "productVariants", "variantList"]) {
+          if (!Array.isArray(product[key])) continue;
+          let matched = false;
+          const entries = product[key].map((v: any, i: number) => {
+            if (!matchesVariant(v, i)) return v;
+            matched = true;
+            return { ...v, ...payload };
+          });
+          if (matched) updates[key] = entries;
+        }
+        if (!variantSnap.exists() && !Object.keys(updates).length) throw new Error("Variant no longer exists.");
+        if (variantSnap.exists()) tx.update(variantRef, payload);
+        if (Object.keys(updates).length) tx.update(productRef, updates);
+      });
+    }
+  } else {
+    const state = useDataStore.getState() as any;
+    state.setCollection("adminProducts", (state.adminProducts || []).map((p: any) => {
+      if (p.id !== productId) return p;
+      return variantId ? { ...p, variants: (p.variants || []).map((v: any) => v.id === variantId ? { ...v, ...makePayload(v, p.gstRate ?? p.gstPercent) } : v) } : { ...p, ...makePayload(p) };
+    }));
+  }
+}
+
 // Stock is maintained separately from the customer-facing catalog and automatic order updates.
 export async function saveManualAppStock(productId: string, stock: number, variantId?: string) {
   if (!Number.isFinite(stock) || stock < 0) throw new Error("Stock must be a non-negative number.");
@@ -1097,15 +1173,7 @@ export async function updateInventoryProductField(
             : { [field]: value };
 
   if (isFirebaseConfigured && db) {
-    try {
-      await updateDoc(doc(db, "inventoryProducts", productId), payload as any);
-    } catch {
-      try {
-        await setDoc(doc(db, "inventoryProducts", productId), payload as any, { merge: true });
-      } catch (err) {
-        console.warn("Failed to persist update on inventoryProducts doc:", err);
-      }
-    }
+    await updateDoc(doc(db, "inventoryProducts", productId), payload);
   }
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const state = useDataStore.getState() as any;
