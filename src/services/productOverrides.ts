@@ -193,7 +193,7 @@ export function mergeProductWithOverrides<T extends Record<string, unknown>>(
   if (override.sellingPrice !== undefined) (merged as any).sellingPrice = override.sellingPrice;
   if (override.stock !== undefined && !(product as any)._manualInventoryStock) (merged as any).stock = override.stock;
   if (override.reorderLevel !== undefined) (merged as any).reorderLevel = override.reorderLevel;
-  if (override.gstRate !== undefined) (merged as any).gstRate = override.gstRate;
+  if (override.gstRate !== undefined && !(product as any)._manualInventoryGst) (merged as any).gstRate = override.gstRate;
   if (override.hsnCode !== undefined) (merged as any).hsnCode = override.hsnCode;
   return merged;
 }

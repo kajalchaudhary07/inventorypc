@@ -16,6 +16,7 @@ import { useUIStore } from "@/store/uiStore";
 import { uid, inr } from "@/lib/utils";
 import { orderTotals } from "@/lib/calc";
 import { uniqueVariantStockIdentity } from "@/lib/variantStock";
+import { basePriceBeforeGst, priceWithGst } from "@/lib/inventoryPricing";
 import type {
   ActivityLog,
   CollectionName,
@@ -134,12 +135,14 @@ export function initData(): () => void {
   let manualStock: Record<string, any> = {};
   let manualCosts: Record<string, any> = {};
   let manualPrices: Record<string, any> = {};
+  let manualGst: Record<string, any> = {};
 
   const publishAdminProducts = () => {
     const merged = rawAdminProducts.map((p) => {
       const override = manualStock[p.id] || {};
       const costs = manualCosts[p.id] || {};
       const prices = manualPrices[p.id] || {};
+      const gst = manualGst[p.id] || {};
       const resolvedVariants = resolveProductVariants(p, variantsMap[p.id]);
       const inlineVariants = normalizeInlineVariants(p.variants ?? p.productVariants ?? p.variantList);
       const subVariants = (variantsMap[p.id] || []).map((v, i) => normalizeVariantEntry(v, i)).filter(Boolean);
@@ -151,15 +154,17 @@ export function initData(): () => void {
         const oldValues = Array.from(new Set(matching.map((item: any) => override.variants?.[item.id]).filter((value: unknown) => typeof value === "number")));
         const stock = (identity ? override.variantKeys?.[identity] : undefined) ?? (oldValues.length === 1 ? oldValues[0] : undefined) ?? override.variants?.[v.id];
         const cost = costs.variants?.[v.id];
-        const basePrice = prices.variants?.[v.id];
-        const rate = Number(v.gstRate ?? v.gstPercent ?? p.gstRate ?? p.gstPercent ?? 0) || 0;
-        const price = basePrice == null ? null : Math.round((basePrice * (1 + rate / 100) + Number.EPSILON) * 100) / 100;
-        return { ...v, ...(stock == null ? {} : { stock, quantity: stock, qty: stock, _manualInventoryStock: true }), ...(cost == null ? {} : { costPrice: cost, cost }), ...(price == null ? {} : { basePrice, price, sellingPrice: price }) };
+        const variantGst = (identity ? gst.variantKeys?.[identity] : undefined) ?? gst.variants?.[v.id];
+        const originalRate = Number(v.gstRate ?? v.gstPercent ?? p.gstRate ?? p.gstPercent ?? 0) || 0;
+        const rate = Number(variantGst ?? v.gstRate ?? v.gstPercent ?? gst.rate ?? p.gstRate ?? p.gstPercent ?? 0) || 0;
+        const basePrice = prices.variants?.[v.id] ?? ((variantGst != null || gst.rate != null) ? basePriceBeforeGst(v, originalRate) : undefined);
+        const price = basePrice == null ? null : priceWithGst(Number(basePrice), rate);
+        return { ...v, ...(stock == null ? {} : { stock, quantity: stock, qty: stock, _manualInventoryStock: true }), ...(cost == null ? {} : { costPrice: cost, cost }), ...(variantGst == null && gst.rate == null ? {} : { gstRate: rate, gstPercent: rate }), ...(price == null ? {} : { basePrice, price, sellingPrice: price }) };
       });
-      const basePrice = prices.price;
-      const rate = Number(p.gstRate ?? p.gstPercent ?? 0) || 0;
-      const price = basePrice == null ? null : Math.round((basePrice * (1 + rate / 100) + Number.EPSILON) * 100) / 100;
-      return { ...p, ...(override.stock == null ? {} : { stock: override.stock, quantity: override.stock, qty: override.stock, _manualInventoryStock: true }), ...(costs.cost == null ? {} : { costPrice: costs.cost, cost: costs.cost }), ...(price == null ? {} : { basePrice, price, sellingPrice: price }), variants };
+      const basePrice = prices.price ?? (gst.rate != null ? basePriceBeforeGst(p, Number(p.gstRate ?? p.gstPercent ?? 0) || 0) : undefined);
+      const rate = Number(gst.rate ?? p.gstRate ?? p.gstPercent ?? 0) || 0;
+      const price = basePrice == null ? null : priceWithGst(Number(basePrice), rate);
+      return { ...p, ...(override.stock == null ? {} : { stock: override.stock, quantity: override.stock, qty: override.stock, _manualInventoryStock: true }), ...(costs.cost == null ? {} : { costPrice: costs.cost, cost: costs.cost }), ...(gst.rate == null ? {} : { gstRate: rate, gstPercent: rate, _manualInventoryGst: true }), ...(price == null ? {} : { basePrice, price, sellingPrice: price }), variants };
     });
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     (useDataStore.getState() as any).setCollection("adminProducts", merged);
@@ -177,6 +182,10 @@ export function initData(): () => void {
     manualPrices = snap.data()?.products || {};
     publishAdminProducts();
   }, (err) => console.error("[manual prices] listener failed:", err)));
+  unsubs.push(onSnapshot(doc(db!, "settings", "manualAppGst"), (snap) => {
+    manualGst = snap.data()?.products || {};
+    publishAdminProducts();
+  }, (err) => console.error("[manual GST] listener failed:", err)));
 
   unsubs.push(
     onSnapshot(collection(db!, "products"), (snap) => {
@@ -1047,10 +1056,31 @@ export async function updateProductField(
 
 // Pricing edits are explicit: background order and stock operations do not call this.
 export async function saveAppProductPricing(productId: string, field: string, value: number, variantId?: string) {
-  if (!Number.isFinite(value) || value < 0) {
+  if (!Number.isFinite(value) || value < 0 || (field === "gstRate" && value > 100)) {
     throw new Error("Enter a valid non-negative value.");
   }
-  if (!["costPrice", "mrp", "price", "sellingPrice"].includes(field)) throw new Error("This field cannot be edited here.");
+  if (!["costPrice", "mrp", "price", "sellingPrice", "gstRate"].includes(field)) throw new Error("This field cannot be edited here.");
+  if (field === "gstRate") {
+    const state = useDataStore.getState() as any;
+    const product = (state.adminProducts || []).find((p: any) => p.id === productId);
+    const variants = product?.variants || [];
+    const identity = variantId ? uniqueVariantStockIdentity(variants, variants.find((v: any) => v.id === variantId)) : null;
+    if (isFirebaseConfigured && db) {
+      const entry = variantId ? { variants: { [variantId]: value }, ...(identity ? { variantKeys: { [identity]: value } } : {}) } : { rate: value };
+      await setDoc(doc(db, "settings", "manualAppGst"), { products: { [productId]: entry } }, { merge: true });
+    } else {
+      state.setCollection("adminProducts", (state.adminProducts || []).map((p: any) => {
+        if (p.id !== productId) return p;
+        const applyGst = (item: any) => {
+          const basePrice = basePriceBeforeGst(item, Number(item.gstRate ?? item.gstPercent ?? p.gstRate ?? p.gstPercent ?? 0) || 0);
+          const price = basePrice == null ? null : priceWithGst(basePrice, value);
+          return { ...item, gstRate: value, gstPercent: value, ...(price == null ? {} : { basePrice, price, sellingPrice: price }) };
+        };
+        return variantId ? { ...p, variants: (p.variants || []).map((v: any) => v.id === variantId ? applyGst(v) : v) } : applyGst(p);
+      }));
+    }
+    return;
+  }
   if (field === "price" || field === "sellingPrice") {
     if (isFirebaseConfigured && db) {
       const entry = variantId ? { variants: { [variantId]: value } } : { price: value };

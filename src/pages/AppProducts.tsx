@@ -78,7 +78,7 @@ function InlineEditCell({
       setEditing(false);
       return;
     }
-    if (!isNaN(num) && (num !== value || (isAdmin && field === "stock"))) {
+    if (!isNaN(num) && (num !== value || (isAdmin && (field === "stock" || field === "gstRate")))) {
       savingRef.current = true;
       setSaving(true);
       try {
@@ -361,7 +361,7 @@ function VariantRows({
               <InlineEditCell productId={productId} variantId={v.id} variantName={variantLabel} field="price" value={readOnly ? baseSellingPrice(v, parentGst ?? 0) : (v.price ?? v.sellingPrice ?? null)} isAdmin={readOnly} />
             </td>
             <td className="px-6 py-2 text-xs text-slate-400">
-              <InlineEditCell productId={productId} variantId={v.id} variantName={variantLabel} field="gstRate" value={v.gstRate ?? v.gstPercent ?? parentGst ?? 0} prefix="" suffix="%" isAdmin={readOnly} readOnly={readOnly} />
+              <InlineEditCell productId={productId} variantId={v.id} variantName={variantLabel} field="gstRate" value={v.gstRate ?? v.gstPercent ?? parentGst ?? 0} prefix="" suffix="%" isAdmin={readOnly} />
             </td>
             <td className="px-6 py-2 text-xs">
               {marginDisplay}
@@ -714,7 +714,6 @@ export default function AppProductsPage() {
                             prefix=""
                             suffix="%"
                             isAdmin={activeTab === "admin"}
-                            readOnly={activeTab === "admin"}
                           />
                         </td>
                         <td className="px-6 py-3 text-sm">
@@ -835,7 +834,7 @@ export default function AppProductsPage() {
 
       {activeTab === "admin" && (
         <div className="mt-4 p-3 bg-blue-50 border border-blue-200 rounded-lg text-xs text-blue-800">
-          Selling prices entered here are before GST and apply only to inventory. Enter MRP as shown to customers.
+          Selling prices and GST entered here apply only to inventory. Enter selling prices before GST and MRP as shown to customers.
         </div>
       )}
 
