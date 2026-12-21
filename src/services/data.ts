@@ -15,6 +15,7 @@ import { useAuthStore } from "@/store/authStore";
 import { useUIStore } from "@/store/uiStore";
 import { uid, inr } from "@/lib/utils";
 import { orderTotals } from "@/lib/calc";
+import { uniqueVariantStockIdentity } from "@/lib/variantStock";
 import type {
   ActivityLog,
   CollectionName,
@@ -139,8 +140,16 @@ export function initData(): () => void {
       const override = manualStock[p.id] || {};
       const costs = manualCosts[p.id] || {};
       const prices = manualPrices[p.id] || {};
-      const variants = resolveProductVariants(p, variantsMap[p.id]).map((v: any) => {
-        const stock = override.variants?.[v.id];
+      const resolvedVariants = resolveProductVariants(p, variantsMap[p.id]);
+      const inlineVariants = normalizeInlineVariants(p.variants ?? p.productVariants ?? p.variantList);
+      const subVariants = (variantsMap[p.id] || []).map((v, i) => normalizeVariantEntry(v, i)).filter(Boolean);
+      const variants = resolvedVariants.map((v: any) => {
+        const identity = uniqueVariantStockIdentity(resolvedVariants, v);
+        // Recover an older saved value when the two catalog representations use
+        // different IDs, but only when those older values do not conflict.
+        const matching = identity ? [...inlineVariants, ...subVariants].filter((item: any) => uniqueVariantStockIdentity(resolvedVariants, item) === identity) : [];
+        const oldValues = Array.from(new Set(matching.map((item: any) => override.variants?.[item.id]).filter((value: unknown) => typeof value === "number")));
+        const stock = (identity ? override.variantKeys?.[identity] : undefined) ?? (oldValues.length === 1 ? oldValues[0] : undefined) ?? override.variants?.[v.id];
         const cost = costs.variants?.[v.id];
         const basePrice = prices.variants?.[v.id];
         const rate = Number(v.gstRate ?? v.gstPercent ?? p.gstRate ?? p.gstPercent ?? 0) || 0;
@@ -1126,7 +1135,10 @@ export async function saveAppProductPricing(productId: string, field: string, va
 export async function saveManualAppStock(productId: string, stock: number, variantId?: string) {
   if (!Number.isFinite(stock) || stock < 0) throw new Error("Stock must be a non-negative number.");
   if (isFirebaseConfigured && db) {
-    const entry = variantId ? { variants: { [variantId]: stock } } : { stock };
+    const product = (useDataStore.getState() as any).adminProducts?.find((p: any) => p.id === productId);
+    const variants = product?.variants || [];
+    const identity = variantId ? uniqueVariantStockIdentity(variants, variants.find((v: any) => v.id === variantId)) : null;
+    const entry = variantId ? { variants: { [variantId]: stock }, ...(identity ? { variantKeys: { [identity]: stock } } : {}) } : { stock };
     await setDoc(doc(db, "settings", "manualAppStock"), { products: { [productId]: entry } }, { merge: true });
   } else {
     const state = useDataStore.getState() as any;

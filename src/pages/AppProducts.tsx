@@ -61,6 +61,7 @@ function InlineEditCell({
   const [draft, setDraft] = useState("");
   const [saving, setSaving] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const savingRef = useRef(false);
 
   const startEdit = (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -70,6 +71,7 @@ function InlineEditCell({
   };
 
   const commit = async () => {
+    if (savingRef.current) return;
     const num = parseFloat(draft);
     if (draft.trim() === "" || !Number.isFinite(num) || num < 0 || (field === "gstRate" && num > 100)) {
       toast.error("Enter a valid non-negative value. GST cannot exceed 100%.");
@@ -77,15 +79,20 @@ function InlineEditCell({
       return;
     }
     if (!isNaN(num) && (num !== value || (isAdmin && field === "stock"))) {
+      savingRef.current = true;
       setSaving(true);
       try {
-        if (isAdmin && field === "stock") await saveManualAppStock(productId, num, variantId);
+        if (isAdmin && field === "stock") {
+          await saveManualAppStock(productId, num, variantId);
+          toast.success("Stock saved");
+        }
         else if (isAdmin) await saveAppProductPricing(productId, field, num, variantId);
         else if (variantId) await updateVariantField(productId, variantId, field, num, variantName);
         else if (!isAdmin) await updateInventoryProductField(productId, field, num);
       } catch (error) {
         toast.error(error instanceof Error ? error.message : "Could not save changes.");
       } finally {
+        savingRef.current = false;
         setSaving(false);
       }
     }
