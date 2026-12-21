@@ -99,6 +99,7 @@ export function applyVariantStockOverrides<T extends Record<string, any>>(
   let changed = false;
 
   const updatedVariants = variants.map((v: any) => {
+    if (v._manualInventoryStock) return v;
     const key = `${productId}__${String(v.id || "")}`;
     const keyByName = `${productId}__${String(v.name || v.shadeName || v.value || "")}`;
     if (key in overrides) {
@@ -190,7 +191,7 @@ export function mergeProductWithOverrides<T extends Record<string, unknown>>(
   const merged = { ...product };
   if (override.costPrice !== undefined) (merged as any).costPrice = override.costPrice;
   if (override.sellingPrice !== undefined) (merged as any).sellingPrice = override.sellingPrice;
-  if (override.stock !== undefined) (merged as any).stock = override.stock;
+  if (override.stock !== undefined && !(product as any)._manualInventoryStock) (merged as any).stock = override.stock;
   if (override.reorderLevel !== undefined) (merged as any).reorderLevel = override.reorderLevel;
   if (override.gstRate !== undefined) (merged as any).gstRate = override.gstRate;
   if (override.hsnCode !== undefined) (merged as any).hsnCode = override.hsnCode;
@@ -212,7 +213,8 @@ export function getMergedProducts<T extends Record<string, unknown>>(products: T
   const overrides = getStoredOverrides();
   return products.map((product) => {
     const productId = String(product.id || "");
-    const withTopLevel = mergeProductWithOverrides(product, overrides[productId] || null);
-    return applyVariantStockOverrides(withTopLevel);
+    const override = overrides[productId];
+    // Browser-local stock can differ between users. Stock comes from the shared store.
+    return mergeProductWithOverrides(product, override ? { ...override, stock: undefined } : null);
   });
 }

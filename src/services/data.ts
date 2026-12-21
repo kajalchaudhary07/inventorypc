@@ -145,12 +145,12 @@ export function initData(): () => void {
         const basePrice = prices.variants?.[v.id];
         const rate = Number(v.gstRate ?? v.gstPercent ?? p.gstRate ?? p.gstPercent ?? 0) || 0;
         const price = basePrice == null ? null : Math.round((basePrice * (1 + rate / 100) + Number.EPSILON) * 100) / 100;
-        return { ...v, ...(stock == null ? {} : { stock, quantity: stock, qty: stock }), ...(cost == null ? {} : { costPrice: cost, cost }), ...(price == null ? {} : { basePrice, price, sellingPrice: price }) };
+        return { ...v, ...(stock == null ? {} : { stock, quantity: stock, qty: stock, _manualInventoryStock: true }), ...(cost == null ? {} : { costPrice: cost, cost }), ...(price == null ? {} : { basePrice, price, sellingPrice: price }) };
       });
       const basePrice = prices.price;
       const rate = Number(p.gstRate ?? p.gstPercent ?? 0) || 0;
       const price = basePrice == null ? null : Math.round((basePrice * (1 + rate / 100) + Number.EPSILON) * 100) / 100;
-      return { ...p, ...(override.stock == null ? {} : { stock: override.stock, quantity: override.stock, qty: override.stock }), ...(costs.cost == null ? {} : { costPrice: costs.cost, cost: costs.cost }), ...(price == null ? {} : { basePrice, price, sellingPrice: price }), variants };
+      return { ...p, ...(override.stock == null ? {} : { stock: override.stock, quantity: override.stock, qty: override.stock, _manualInventoryStock: true }), ...(costs.cost == null ? {} : { costPrice: costs.cost, cost: costs.cost }), ...(price == null ? {} : { basePrice, price, sellingPrice: price }), variants };
     });
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     (useDataStore.getState() as any).setCollection("adminProducts", merged);
@@ -498,17 +498,6 @@ export async function setOrderStatus(order: SalesOrder, status: SalesStatus) {
   if (status === "Cancelled" && !order.cancelledAt) stamp.cancelledAt = now;
   if (status === "Returned" && !order.returnedAt) stamp.returnedAt = now;
 
-  // Handle stock transitions based on decremented status groups (Stock is deducted ONLY when Delivered)
-  const DECREMENTED_STATUSES = ["Delivered"];
-  const wasDecremented = DECREMENTED_STATUSES.includes(order.status);
-  const isDecremented = DECREMENTED_STATUSES.includes(status);
-
-  if (isDecremented && !wasDecremented) {
-    stamp.inventoryReduced = true;
-  } else if (!isDecremented && wasDecremented) {
-    stamp.inventoryReduced = false;
-  }
-
   if (isFirebaseConfigured && db) {
     await setDoc(doc(db, "salesOrders", order.id), { inventoryStatus: status, ...stamp }, { merge: true });
 
@@ -560,39 +549,6 @@ export async function setOrderStatus(order: SalesOrder, status: SalesStatus) {
       o.id === order.id ? { ...o, status, orderStatus: status, updatedAt: now } : o
     );
     state.setCollection("adminOrders", updatedAO);
-  }
-
-  if (isDecremented && !wasDecremented) {
-    // Transition from non-decremented to decremented -> Decrement stock
-    for (const line of order.lines) {
-      const separator = line.productId.includes("::") ? "::" : "__";
-      const [pId, vId] = line.productId.split(separator);
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const state = useDataStore.getState() as any;
-      const adminProducts = state.adminProducts || [];
-      const inventoryProducts = state.inventoryProducts || [];
-      const p = adminProducts.find((x: any) => x.id === pId) || inventoryProducts.find((x: any) => x.id === pId);
-      if (!p) continue;
-
-      await adjustStock(p, "out", -line.qty, `Sale (Order ${order.orderNo})`, vId);
-    }
-  } else if (!isDecremented && wasDecremented) {
-    // Transition from decremented to non-decremented -> Increment stock back
-    const type: MovementType = status === "Returned" ? "return" : "in";
-    const reason = status === "Returned" ? `Customer return (Order ${order.orderNo})` : `Order reverted to ${status} (Order ${order.orderNo})`;
-
-    for (const line of order.lines) {
-      const separator = line.productId.includes("::") ? "::" : "__";
-      const [pId, vId] = line.productId.split(separator);
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const state = useDataStore.getState() as any;
-      const adminProducts = state.adminProducts || [];
-      const inventoryProducts = state.inventoryProducts || [];
-      const p = adminProducts.find((x: any) => x.id === pId) || inventoryProducts.find((x: any) => x.id === pId);
-      if (!p) continue;
-
-      await adjustStock(p, type, line.qty, reason, vId);
-    }
   }
 
   logActivity("Order status", "salesOrder", `${order.orderNo} → ${status}`, order.orderNo);

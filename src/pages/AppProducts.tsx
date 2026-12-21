@@ -76,7 +76,7 @@ function InlineEditCell({
       setEditing(false);
       return;
     }
-    if (!isNaN(num) && num !== value) {
+    if (!isNaN(num) && (num !== value || (isAdmin && field === "stock"))) {
       setSaving(true);
       try {
         if (isAdmin && field === "stock") await saveManualAppStock(productId, num, variantId);
