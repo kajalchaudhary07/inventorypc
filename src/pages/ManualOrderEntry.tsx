@@ -12,7 +12,7 @@ import { inr, uid, normalizeSearchText, calculateCustomerMatchScore } from "@/li
 import { orderTotals } from "@/lib/calc";
 import type { GstMode, OrderLine, PaymentStatus, SalesChannel, Salon } from "@/types";
 import { detectTaxType, INDIAN_STATES_LIST, resolvePlaceOfSupply } from "@/lib/gst";
-import { getMergedProducts } from "@/services/productOverrides";
+import { inventoryProductGst, inventorySellingPrice, priceWithGst } from "@/lib/inventoryPricing";
 import { isRecordActive, getBinItems } from "@/services/recycleBin";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -35,9 +35,9 @@ export default function ManualOrderEntry() {
   const navigate = useNavigate();
   const { salons: rawSalons } = useDataStore();
   const rawAdminProducts = useDataStore((s: any) => s.adminProducts || []) as AnyRecord[];
+  const rawInventoryProducts = useDataStore((s: any) => s.inventoryProducts || []) as AnyRecord[];
   const rawAdminCustomers = useDataStore((s: any) => s.adminCustomers || []);
   const settings = useUIStore((s) => s.settings);
-  const defaultGst = settings.defaultGst;
 
   const binIds = useMemo(() => new Set(getBinItems().map((b) => b.id)), []);
 
@@ -337,7 +337,7 @@ export default function ManualOrderEntry() {
   };
 
   // ── Existing entry billing features ─────────────────────────────────────
-  const allProducts = useMemo(() => getMergedProducts(adminProducts), [adminProducts]);
+  const allProducts = useMemo(() => [...adminProducts, ...rawInventoryProducts.filter((p) => isRecordActive(p, binIds)).map((p) => ({ ...p, isInventoryOnly: true }))], [adminProducts, rawInventoryProducts, binIds]);
 
   const matches = useMemo(() => {
     const q = search.trim();
@@ -395,10 +395,10 @@ export default function ManualOrderEntry() {
       ? `${p.name} — ${variant.value || variant.shadeName || variant.name || variant.attribute || ""}`
       : p.name;
     const sku = variant?.sku || p.sku || "";
-    const price = variant?.price ?? p.price ?? p.sellingPrice ?? 0;
-    const cost = p.costPrice ?? 0;
-    const rawGst = Number(variant?.gstRate ?? p.gstRate ?? 0);
-    const gstRate = rawGst > 0 ? rawGst : (Number(defaultGst) || 18);
+    const gstRate = inventoryProductGst(p, variant);
+    const basePrice = inventorySellingPrice(p, variant, Boolean(p.isInventoryOnly));
+    const price = gstMode === "inclusive" ? priceWithGst(basePrice, gstRate) : basePrice;
+    const cost = variant?.costPrice ?? variant?.cost ?? p.costPrice ?? 0;
     const hsnCode = p.hsnCode || "";
     const mrp = Number(variant?.originalPrice ?? variant?.mrp ?? p.originalPrice ?? p.mrp ?? price);
 

@@ -9,6 +9,7 @@ import { Button, Card, PageHeader, Input } from "@/components/ui/primitives";
 import { Modal } from "@/components/ui/Modal";
 import { uid, exportCsv } from "@/lib/utils";
 import { mergeOrders } from "@/services/orderMerger";
+import { priceWithGst } from "@/lib/inventoryPricing";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type AnyRecord = Record<string, any>;
@@ -363,6 +364,12 @@ function VariantRows({
             <td className="px-6 py-2 text-xs text-slate-400">
               <InlineEditCell productId={productId} variantId={v.id} variantName={variantLabel} field="gstRate" value={v.gstRate ?? v.gstPercent ?? parentGst ?? 0} prefix="" suffix="%" isAdmin={readOnly} />
             </td>
+            <td className="px-6 py-2 text-xs tabular-nums">
+              {(() => {
+                const sp = readOnly ? baseSellingPrice(v, parentGst ?? 0) : (v.price ?? v.sellingPrice ?? parentPrice ?? null);
+                return sp == null ? "—" : fmt(priceWithGst(Number(sp), Number(v.gstRate ?? v.gstPercent ?? parentGst ?? 0) || 0));
+              })()}
+            </td>
             <td className="px-6 py-2 text-xs">
               {marginDisplay}
             </td>
@@ -670,6 +677,7 @@ export default function AppProductsPage() {
                   <th className="px-6 py-3 text-left">Cost</th>
                   <th className="px-6 py-3 text-left">SP</th>
                   <th className="px-6 py-3 text-left">GST</th>
+                  <th className="px-6 py-3 text-left">SP + GST</th>
                   <th className="px-6 py-3 text-left">Margin</th>
                   <th className="px-6 py-3 text-left">MRP</th>
                   <th className="px-6 py-3 text-center">Stock</th>
@@ -737,6 +745,12 @@ export default function AppProductsPage() {
                             suffix="%"
                             isAdmin={activeTab === "admin"}
                           />
+                        </td>
+                        <td className="px-6 py-3 tabular-nums">
+                          {(() => {
+                            const sp = activeTab === "admin" ? baseSellingPrice(product) : (product.price ?? product.sellingPrice ?? null);
+                            return sp == null ? "—" : fmt(priceWithGst(Number(sp), Number(product.gstRate ?? product.gstPercent ?? 0) || 0));
+                          })()}
                         </td>
                         <td className="px-6 py-3 text-sm">
                           {/* Margin calculation */}

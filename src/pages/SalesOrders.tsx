@@ -59,7 +59,7 @@ import {
   orderUpdateDraft,
   shareTextWhatsapp,
 } from "@/lib/messages";
-import { getMergedProducts } from "@/services/productOverrides";
+import { inventoryProductGst, inventorySellingPrice, priceWithGst } from "@/lib/inventoryPricing";
 import type {
   ExtraCharge,
   OrderLine,
@@ -136,13 +136,9 @@ function InvoiceModal({
       }, 0);
   }, [order, allOrders]);
 
-  const mergedAdminProducts = useMemo(
-    () => getMergedProducts(adminProducts),
-    [adminProducts],
-  );
   const allProducts = useMemo(() => {
-    return [...mergedAdminProducts, ...inventoryProducts];
-  }, [mergedAdminProducts, inventoryProducts]);
+    return [...adminProducts, ...inventoryProducts.map((p: any) => ({ ...p, isInventoryOnly: true }))];
+  }, [adminProducts, inventoryProducts]);
 
   const salonPhone = useDataStore((s) =>
     order ? s.salons.find((x) => x.id === order.salonId)?.phone : undefined,
@@ -429,10 +425,10 @@ setDeliveryAmount(initialDeliveryAmount);
     const lineId = v ? `${p.id}__${v.id}` : p.id;
     const name = v ? `${p.name} - ${v.shadeName || v.value || v.name}` : p.name;
     const sku = v?.sku || p.sku || "";
-    const price = Number(v?.price ?? p.sellingPrice ?? p.price ?? 0);
+    const gstRate = inventoryProductGst(p, v);
+    const basePrice = inventorySellingPrice(p, v, Boolean(p.isInventoryOnly));
+    const price = gstMode === "inclusive" ? priceWithGst(basePrice, gstRate) : basePrice;
     const cost = Number(v?.costPrice ?? v?.cost ?? p.costPrice ?? 0);
-    const rawGst = Number(v?.gstRate ?? p.gstRate ?? 0);
-    const gstRate = rawGst > 0 ? rawGst : (Number(settings.defaultGst) || 18);
     const hsnCode = p.hsnCode || "";
     const mrp = Number(
       v?.originalPrice ?? v?.mrp ?? p.originalPrice ?? p.mrp ?? price,
@@ -967,14 +963,6 @@ setNote(order.invoiceNote ?? "");
                   onChange={(e) => {
                     const nextMode = e.target.value as GstMode;
                     setGstMode(nextMode);
-                    if (nextMode !== "none") {
-                      const def = Number(settings.defaultGst) || 18;
-                      setLines((prev) =>
-                        prev.map((l) =>
-                          Number(l.gstRate) > 0 ? l : { ...l, gstRate: def },
-                        ),
-                      );
-                    }
                   }}
                 >
                   <option value="none">Non-GST (No GST added)</option>
@@ -1490,7 +1478,7 @@ setNote(order.invoiceNote ?? "");
                 <th className="py-2 text-right">SP</th>
                 <th className="py-2 text-right">Cost</th>
                 <th className="py-2 text-right">Margin/Profit</th>
-                {detailFields.gstColumn && (
+                {gstMode !== "none" && (
                   <th className="py-2 text-right">GST %</th>
                 )}
                 <th className="py-2 text-right">Amount</th>
@@ -1532,14 +1520,14 @@ setNote(order.invoiceNote ?? "");
                     <td className="py-2 text-right tabular-nums">
                       {displayProfit}
                     </td>
-                    {detailFields.gstColumn && (
+                    {gstMode !== "none" && (
                       <td className="py-2 text-right tabular-nums">
-                        {gstMode === "none" ? 0 : l.gstRate}%
+                        {l.gstRate}%
                       </td>
                     )}
                     <td className="py-2 text-right font-medium tabular-nums">
                       {inr(
-                        gstMode === "exclusive" && detailFields.gstColumn
+                        gstMode === "exclusive"
                           ? lineNet(l) + lineGst(l, "exclusive")
                           : lineNet(l),
                       )}
