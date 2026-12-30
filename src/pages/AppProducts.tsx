@@ -398,6 +398,7 @@ export default function AppProductsPage() {
   const [showModal, setShowModal] = useState(false);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [activeTab, setActiveTab] = useState<"admin" | "manual">(initialFilters.activeTab || "admin");
+  const [visibilityTab, setVisibilityTab] = useState<"publish" | "draft">(initialFilters.visibilityTab === "draft" ? "draft" : "publish");
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [editingProduct, setEditingProduct] = useState<AnyRecord | null>(null);
   const [catFilter, setCatFilter] = useState<string>(initialFilters.catFilter || "all");
@@ -407,12 +408,12 @@ export default function AppProductsPage() {
   // Synchronize products filter state to storage
   useEffect(() => {
     try {
-      const toSave = { search, catFilter, stockFilter, activeTab };
+      const toSave = { search, catFilter, stockFilter, activeTab, visibilityTab };
       const json = JSON.stringify(toSave);
       sessionStorage.setItem("pc_products_filters", json);
       localStorage.setItem("pc_products_filters", json);
     } catch { /* ignore */ }
-  }, [search, catFilter, stockFilter, activeTab]);
+  }, [search, catFilter, stockFilter, activeTab, visibilityTab]);
 
   // Synchronize stockFilter state with URL search param
   useEffect(() => {
@@ -444,8 +445,10 @@ export default function AppProductsPage() {
   const adminOrders = useMemo(() => rawAdminOrders.filter((o: any) => o.isDeleted !== true), [rawAdminOrders]);
   const rawSalesOrders = useDataStore((state: any) => state.salesOrders || []) as AnyRecord[];
 
-  // App products are owned by the admin dashboard and shown here read-only.
-  const products = activeTab === "admin" ? adminProducts : inventoryProducts;
+  // The admin dashboard treats missing or unknown visibility as published.
+  const publishedProducts = useMemo(() => adminProducts.filter((p) => String(p.visibility || "publish").trim().toLowerCase() !== "draft"), [adminProducts]);
+  const draftProducts = useMemo(() => adminProducts.filter((p) => String(p.visibility || "publish").trim().toLowerCase() === "draft"), [adminProducts]);
+  const products = activeTab === "admin" ? (visibilityTab === "draft" ? draftProducts : publishedProducts) : inventoryProducts;
 
   const frequencies = useMemo(() => {
     if (!selectedDetailProduct) return { week: 0, month: 0, year: 0, hasAnySales: false };
@@ -531,7 +534,7 @@ export default function AppProductsPage() {
         MRP: p.originalPrice ?? p.mrp ?? "",
         Stock: p.stock ?? 0,
       })),
-      `products-${activeTab}-${new Date().toISOString().slice(0, 10)}`
+      `products-${activeTab === "admin" ? visibilityTab : activeTab}-${new Date().toISOString().slice(0, 10)}`
     );
   };
 
@@ -565,7 +568,7 @@ export default function AppProductsPage() {
     <>
       <PageHeader
         title="Products"
-        subtitle={activeTab === "admin" ? "App products are read-only here and managed in the admin dashboard" : "Inventory-only products (not visible in PureCuts app)"}
+        subtitle={activeTab === "admin" ? "View published and draft app products separately" : "Inventory-only products (not visible in PureCuts app)"}
         actions={
           <>
             <Button variant="secondary" onClick={handleExport} className="flex items-center gap-2">
@@ -590,6 +593,25 @@ export default function AppProductsPage() {
           </button>
         ))}
       </div>
+
+      {activeTab === "admin" && (
+        <div className="mb-4 flex flex-wrap gap-2" aria-label="Product visibility">
+          {([
+            { value: "publish", label: "Published", count: publishedProducts.length },
+            { value: "draft", label: "Draft", count: draftProducts.length },
+          ] as const).map(({ value, label, count }) => (
+            <button
+              key={value}
+              type="button"
+              aria-pressed={visibilityTab === value}
+              onClick={() => { setVisibilityTab(value); setCatFilter("all"); }}
+              className={`rounded-lg border px-3 py-1.5 text-sm font-medium transition ${visibilityTab === value ? "border-slate-900 bg-slate-900 text-white" : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"}`}
+            >
+              {label} ({count})
+            </button>
+          ))}
+        </div>
+      )}
 
       {/* Filters */}
       <div className="flex flex-wrap gap-2 mb-5 items-center">
