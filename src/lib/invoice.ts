@@ -414,7 +414,6 @@ export function buildInvoiceHtml(
           <td class="desc">${esc(l.name)}${l.description ? `<div style="color:#9ca3af;font-size:11px">${esc(l.description)}</div>` : ""}</td>
           <td class="num">${l.qty.toFixed(2)}</td>
           <td class="num">${l.price.toFixed(2)}</td>
-          ${showGst ? `<td class="num">${l.gstRate.toFixed(1)}%</td>` : ""}
           <td class="num amt">${money(calc.lineTotal)}</td>
         </tr>`;
       }
@@ -515,7 +514,6 @@ export function buildInvoiceHtml(
         <th>Description</th>
         <th class="num">Quantity</th>
         <th class="num">Unit Price (SP)</th>
-        ${showGst ? `<th class="num">GST %</th>` : ""}
         <th class="num">Amount</th>
       </tr>
     </thead>
@@ -527,7 +525,6 @@ export function buildInvoiceHtml(
     <div class="totbox">
       <div class="row"><span>Subtotal</span><span>${money(computedSubtotal)}</span></div>
       ${order.discountTotal && order.discountTotal > 0 ? `<div class="row"><span>Discount</span><span>- ${money(order.discountTotal)}</span></div>` : ""}
-      ${showGst ? `<div class="row"><span>Total GST</span><span>${money(order.gstTotal)}</span></div>` : ""}
       ${chargesRows}
      <div class="row grand">
   <span>Current Order Bill</span>
