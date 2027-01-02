@@ -3206,6 +3206,12 @@ export default function SalesOrders() {
           return (
             <div key={o.id}>
               <Card className="p-4">
+                {(o as any).inventoryStockError && (
+                  <div role="alert" className="mb-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800 dark:border-rose-900 dark:bg-rose-950 dark:text-rose-200">
+                    Stock update needs attention: {String((o as any).inventoryStockError)}
+                    <button type="button" className="ml-2 font-semibold underline" onClick={(event) => { event.stopPropagation(); void changeStatus(o, o.status); }}>Retry stock update</button>
+                  </div>
+                )}
                 <div className="flex flex-wrap items-center gap-3">
                   <div className="w-28 sm:w-32 shrink-0">
                     <div className="font-semibold text-slate-900 dark:text-white flex flex-col gap-0.5">

@@ -1,0 +1,10 @@
+{
+  "functions": [{ "source": "functions", "codebase": "inventory-stock" }],
+  "firestore": { "rules": "firestore.rules" },
+  "emulators": {
+    "firestore": { "host": "127.0.0.1", "port": 18781 },
+    "functions": { "host": "127.0.0.1", "port": 18782 },
+    "hub": { "host": "127.0.0.1", "port": 18783 },
+    "ui": { "enabled": false }
+  }
+}

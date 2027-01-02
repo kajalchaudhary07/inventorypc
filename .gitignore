@@ -1,5 +1,6 @@
 node_modules
 dist
+functions/index.cjs
 .env
 .env.local
 .DS_Store

@@ -17,6 +17,8 @@ import { uid, inr } from "@/lib/utils";
 import { orderTotals } from "@/lib/calc";
 import { uniqueVariantStockIdentity } from "@/lib/variantStock";
 import { basePriceBeforeGst, priceWithGst } from "@/lib/inventoryPricing";
+import { changeOrderStatusWithStock } from "@/services/orderStock";
+import { findDeliveryVariant, inventoryStockAction, parseDeliveryStockItems, type StockLedgerItem } from "@/lib/stockDelivery";
 import type {
   ActivityLog,
   CollectionName,
@@ -507,6 +509,39 @@ export async function createSalesOrder(o: SalesOrder) {
   }
   logActivity("Created order", "salesOrder", `${o.channel} order · ${o.salonName} · ${inr(o.total)}`, o.orderNo);
 }
+
+// Demo data is local to one browser; mirror the same status transitions there.
+function changeDemoOrderStock(order: SalesOrder, status: SalesStatus): { applied: boolean; items: StockLedgerItem[]; updatedAt: number } | undefined {
+  const state = useDataStore.getState() as any;
+  const savedOrder = (state.salesOrders || []).find((item: any) => item.id === order.id) || order;
+  const tracking = savedOrder.inventoryStockTracking as { applied?: boolean; items?: StockLedgerItem[] } | undefined;
+  const action = inventoryStockAction(status, tracking?.applied === true);
+  if (action === "none") return undefined;
+  const items = action === "restore" ? tracking?.items : parseDeliveryStockItems(savedOrder.lines || []);
+  if (!items?.length) throw new Error("The order's stock details are missing.");
+  const manual = structuredClone(state.inventoryProducts || []);
+  const app = structuredClone(state.adminProducts || []);
+  const ledger: StockLedgerItem[] = [];
+  for (const item of items) {
+    const matches = [...manual, ...app].filter((p: any) => p.id === item.productId);
+    if (matches.length !== 1) throw new Error(`Product ${item.productId} could not be uniquely matched.`);
+    const product = matches[0];
+    const source = manual.includes(product) ? "manual" : "app";
+    if (action === "restore" && "source" in item && item.source !== source) throw new Error("Product source changed; review stock manually.");
+    const variant = findDeliveryVariant(product.variants || [], item.variantId, item.itemName) as any;
+    const target = variant || product;
+    const current = Number(target.stock ?? target.quantity ?? target.qty ?? 0);
+    if (!Number.isFinite(current)) throw new Error("The product stock value is invalid.");
+    const balance = current + (action === "deduct" ? -item.quantity : item.quantity);
+    Object.assign(target, { stock: balance, quantity: balance, qty: balance });
+    const variantId = variant ? String(variant.id ?? variant.variantId ?? item.variantId ?? "") : undefined;
+    ledger.push({ productId: item.productId, ...(variantId ? { variantId } : {}), ...(item.itemName ? { itemName: item.itemName } : {}), source, quantity: item.quantity });
+  }
+  state.setCollection("inventoryProducts", manual);
+  state.setCollection("adminProducts", app);
+  return { applied: action === "deduct", items: ledger, updatedAt: Date.now() };
+}
+
 export async function setOrderStatus(order: SalesOrder, status: SalesStatus) {
   const now = Date.now();
   // Stamp the moment this status was first reached (don't overwrite existing).
@@ -517,35 +552,10 @@ export async function setOrderStatus(order: SalesOrder, status: SalesStatus) {
   if (status === "Returned" && !order.returnedAt) stamp.returnedAt = now;
 
   if (isFirebaseConfigured && db) {
-    await setDoc(doc(db, "salesOrders", order.id), { inventoryStatus: status, ...stamp }, { merge: true });
-
-    // Sync to 'orders' collection if it is an app order (channel is 'app' or starts with 'PC')
-    const channel = order.channel || (order as any).source || "manual";
-    const isAppOrder = channel === "app" || 
-                       String(order.orderNo || "").startsWith("PC") || 
-                       String(order.id || "").startsWith("PC");
-    if (isAppOrder) {
-      try {
-        await updateDoc(doc(db, "orders", order.id), {
-          status: status,
-          orderStatus: status,
-          updatedAt: now,
-          ...(stamp.inventoryReduced !== undefined ? { inventoryReduced: stamp.inventoryReduced } : {}),
-        });
-      } catch (err) {
-        console.warn(`Failed to update status in 'orders' via updateDoc, trying setDoc:`, err);
-        try {
-          await setDoc(doc(db, "orders", order.id), {
-            status: status,
-            orderStatus: status,
-            updatedAt: now,
-            ...(stamp.inventoryReduced !== undefined ? { inventoryReduced: stamp.inventoryReduced } : {}),
-          }, { merge: true });
-        } catch (err2) {
-          console.error(`Failed to update status in 'orders' collection:`, err2);
-        }
-      }
-    }
+    await changeOrderStatusWithStock(db, order, status);
+  } else {
+    const tracking = changeDemoOrderStock(order, status);
+    if (tracking) stamp.inventoryStockTracking = tracking;
   }
 
   // Update the local store so UI reflects immediately
@@ -580,13 +590,16 @@ export async function adjustStock(
   variantId?: string
 ) {
   const qtyNumber = Number(signedQty) || 0;
+  const state = useDataStore.getState() as any;
+  const isManualProduct = (state.inventoryProducts || []).some((p: any) => p.id === product.id);
   if (variantId) {
     const variants = (product as any).variants || [];
     const variant = variants.find((v: any) => v.id === variantId);
     if (variant) {
       const currentStock = Number(variant.stock ?? variant.quantity ?? variant.qty ?? 0);
-      const newStock = Math.max(0, currentStock + qtyNumber);
-      await updateVariantField(product.id, variantId, "stock", newStock);
+      const newStock = currentStock + qtyNumber;
+      if (isManualProduct) await updateVariantField(product.id, variantId, "stock", newStock);
+      else await saveManualAppStock(product.id, newStock, variantId);
       await saveDoc<StockMovement>("stockMovements", {
         id: uid(),
         productId: `${product.id}__${variantId}`,
@@ -601,11 +614,11 @@ export async function adjustStock(
     }
   } else {
     const currentStock = Number(product.stock ?? (product as any).quantity ?? (product as any).qty ?? 0);
-    const newStock = Math.max(0, currentStock + qtyNumber);
-    if ((product as any).isInventoryOnly || (product as any).source === "manual") {
-      await saveInventoryProduct({ ...product, stock: newStock, updatedAt: Date.now() });
+    const newStock = currentStock + qtyNumber;
+    if (isManualProduct) {
+      await updateInventoryProductField(product.id, "stock", newStock);
     } else {
-      await updateProductField(product.id, "stock", newStock);
+      await saveManualAppStock(product.id, newStock);
     }
     await saveDoc<StockMovement>("stockMovements", {
       id: uid(),
@@ -1163,7 +1176,7 @@ export async function saveAppProductPricing(productId: string, field: string, va
 
 // Stock is maintained separately from the customer-facing catalog and automatic order updates.
 export async function saveManualAppStock(productId: string, stock: number, variantId?: string) {
-  if (!Number.isFinite(stock) || stock < 0) throw new Error("Stock must be a non-negative number.");
+  if (!Number.isFinite(stock)) throw new Error("Enter a valid stock quantity.");
   if (isFirebaseConfigured && db) {
     const product = (useDataStore.getState() as any).adminProducts?.find((p: any) => p.id === productId);
     const variants = product?.variants || [];

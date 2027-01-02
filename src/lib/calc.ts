@@ -34,7 +34,7 @@ export const isLow = (p: Product) => {
   const trigger = (p as any).reorderTriggerValue || p.reorderLevel || 5;
   return stock > 0 && stock <= trigger;
 };
-export const isOut = (p: Product) => getProductStock(p) === 0;
+export const isOut = (p: Product) => getProductStock(p) <= 0;
 
 // ---- Order line / order totals (supports Non-GST, Exclusive +GST, Inclusive MRP)
 export function lineNet(l: OrderLine) {

@@ -74,8 +74,8 @@ function InlineEditCell({
   const commit = async () => {
     if (savingRef.current) return;
     const num = parseFloat(draft);
-    if (draft.trim() === "" || !Number.isFinite(num) || num < 0 || (field === "gstRate" && num > 100)) {
-      toast.error("Enter a valid non-negative value. GST cannot exceed 100%.");
+    if (draft.trim() === "" || !Number.isFinite(num) || (field !== "stock" && num < 0) || (field === "gstRate" && num > 100)) {
+      toast.error(field === "stock" ? "Enter a valid stock quantity." : "Enter a valid non-negative value. GST cannot exceed 100%.");
       setEditing(false);
       return;
     }
@@ -509,8 +509,8 @@ export default function AppProductsPage() {
     if (catFilter !== "all")
       list = list.filter((p) => (p.category || p.categoryName) === catFilter);
     if (stockFilter === "out")
-      // Out of stock = stock is exactly 0
-      list = list.filter((p) => p.status !== "archived" && getProductTotalStock(p) === 0);
+      // Negative stock is also out of stock.
+      list = list.filter((p) => p.status !== "archived" && getProductTotalStock(p) <= 0);
     else if (stockFilter === "low")
       // Low stock = stock > 0 && stock <= trigger
       list = list.filter((p) => {
